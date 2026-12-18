@@ -14,7 +14,9 @@
 // re-materialed and stepped here.
 
 import * as THREE from "three";
+import { PLAYER_H } from "./physics.js";
 import {
+  AMBER_SPECULAR,
   createGoalMesh,
   createHazardMaterial,
   createMoverMesh,
@@ -29,6 +31,14 @@ const PHASES = ["amber", "black"];
 const BACKGROUND = 0x0a0800;
 const AMBER = 0xffb000;
 const ACTIVE_EMISSIVE = 0x3a2400;
+
+// The lights are WHITE and the amber lives in the materials. Lighting multiplies
+// light colour by material colour, so an amber light on an amber surface squares
+// the green channel (0.69 x 0.69) and burns the palette's amber down to a
+// dull orange. White is not a hue, so this is what makes the amber actually amber.
+const LIGHT = 0xffffff;
+const AMBIENT_INTENSITY = 0.76;
+const KEY_INTENSITY = 2.4;
 
 const GHOST_OPACITY = 0.12;
 
@@ -54,8 +64,8 @@ export function createScene(canvas) {
   scene.background = new THREE.Color(BACKGROUND);
 
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
-  scene.add(new THREE.AmbientLight(AMBER, 0.4));
-  const key = new THREE.DirectionalLight(AMBER, 3);
+  scene.add(new THREE.AmbientLight(LIGHT, AMBIENT_INTENSITY));
+  const key = new THREE.DirectionalLight(LIGHT, KEY_INTENSITY);
   key.position.set(2, 6, 8);
   scene.add(key);
 
@@ -70,12 +80,17 @@ export function createScene(canvas) {
   );
   const scratch = new THREE.Object3D();
 
-  const activeMaterial = new THREE.MeshStandardMaterial({
+  // Physical (not Standard) for one reason: `specularColor` is the only knob
+  // that tints the specular lobe, and a white highlight over an amber tile is
+  // the third colour the renderer is not allowed to have.
+  const activeMaterial = new THREE.MeshPhysicalMaterial({
     color: AMBER,
     emissive: ACTIVE_EMISSIVE,
     flatShading: true,
     roughness: 0.55,
-    metalness: 0.15,
+    metalness: 0,
+    specularColor: AMBER,
+    specularIntensity: AMBER_SPECULAR,
   });
   const ghostMaterial = new THREE.MeshBasicMaterial({
     color: AMBER,
@@ -212,7 +227,20 @@ export function createScene(canvas) {
       return;
     }
     playerMesh.group.visible = true;
-    playerMesh.setState({ x: grid.start.x + 0.5, y: grid.start.y, vy: 0, onGround: true }, 0);
+    playerMesh.setState(pose({ x: grid.start.x + 0.5, y: grid.start.y }), 0);
+  }
+
+  // One pose for every call site: the body reads y and the trail reads the body's
+  // centre, so a caller that omits `h` must still get a sensible height instead
+  // of a NaN trail position.
+  function pose(player) {
+    return {
+      x: player.x,
+      y: player.y,
+      vy: player.vy ?? 0,
+      onGround: player.onGround === true,
+      h: player.h ?? PLAYER_H,
+    };
   }
 
   // Drops the previous level's meshes and their buffers. The shared geometry and
@@ -223,6 +251,9 @@ export function createScene(canvas) {
     }
     for (const { mesh } of moverMeshes) mesh.geometry.dispose();
     moverMeshes = [];
+    // The goal's materials are allocated per goal; its geometry is shared and
+    // module-level, so only `dispose` (which knows both) is allowed to touch it.
+    if (goalVisual) goalVisual.dispose();
     goalVisual = null;
     levelGroup.clear();
     phaseMeshes = { amber: null, black: null };
@@ -280,11 +311,13 @@ export function createScene(canvas) {
 
   // The player is simulation state, so the caller that steps physics is the one
   // that drives it: this only mirrors the body, and feeds the trail the body's
-  // centre, which is what the quads are drawn around.
+  // centre, which is what the quads are drawn around. `dt` is RENDER-FRAME time:
+  // call this once per frame, not once per physics substep.
   function updatePlayer(player, dt) {
+    const current = pose(player);
     playerMesh.group.visible = true;
-    playerMesh.setState(player, dt);
-    trail.push(player.x, player.y + player.h / 2);
+    playerMesh.setState(current, dt);
+    trail.push(current.x, current.y + current.h / 2);
     trail.update(dt);
   }
 

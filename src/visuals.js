@@ -12,6 +12,7 @@
 
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { PLAYER_H, PLAYER_W } from "./physics.js";
 
 const AMBER = 0xffb000;
 
@@ -20,11 +21,10 @@ const AMBER = 0xffb000;
 export const TILE_INSET = 0.02;
 export const TILE_DEPTH = 1.2;
 
-// The player AABB, in the units physics uses. The body is exactly this tall and
-// its geometry is translated to stand on its own origin, because player.y is the
-// BOTTOM of the box: a mesh centred on player.y floats or sinks by half a body.
-const PLAYER_W = 0.6;
-const PLAYER_H = 0.9;
+// The body is exactly the simulation's AABB (imported, so the two cannot drift)
+// and its geometry is translated to stand on its own origin, because player.y is
+// the BOTTOM of the box: a mesh centred on player.y floats or sinks by half a
+// body.
 const PLAYER_DEPTH = 0.34;
 const PLAYER_CORNER = 0.12;
 const PLAYER_SEGMENTS = 3;
@@ -64,7 +64,7 @@ const TRAIL_OPACITY = 0.7;
 // restarting at every seam.
 const STRIPE_FREQUENCY = 2;
 const STRIPE_DARK = 0.12;
-const STRIPE_LIT = 1.4;
+const STRIPE_LIT = 1.0;
 // Radians per second: roughly one wave per second, so hazards breathe rather
 // than strobe.
 const PULSE_RATE = 6;
@@ -76,10 +76,37 @@ const GOAL_SPIN_RATE = 0.9;
 const GOAL_HALO = 1.15;
 const GOAL_HALO_OPACITY = 0.25;
 
+// Emissive gains, measured against the rendered pixel: the sum of a lit amber
+// diffuse and the emissive must stay at or under 1.0 in red, or both channels
+// clip and amber turns yellow-white.
+const PLAYER_EMISSIVE = 0.62;
+const GOAL_EMISSIVE = 0.62;
+const HAZARD_EMISSIVE = 0.08;
+// Small, and amber where a material can tint it: a dielectric's highlight is
+// white by default, which would be the renderer's third colour. Exported because
+// the tile material in scene.js has to make the same choice.
+export const AMBER_SPECULAR = 0.12;
+
 // GLSL float literals need a decimal point; every injected number goes through
 // this so 1 cannot become an int and fail to compile.
 function glsl(value) {
   return value.toFixed(4);
+}
+
+// A lit amber surface whose specular lobe is amber too. `MeshPhysicalMaterial`
+// is used only for `specularColor`: a dielectric's highlight is white by
+// default, and white over amber is the third colour the renderer must not have.
+function amberSurface({ color, emissiveIntensity, roughness, flatShading = false }) {
+  return new THREE.MeshPhysicalMaterial({
+    color,
+    emissive: AMBER,
+    emissiveIntensity,
+    roughness,
+    metalness: 0,
+    flatShading,
+    specularColor: AMBER,
+    specularIntensity: AMBER_SPECULAR,
+  });
 }
 
 // The player: a rounded box with a rim of light, squashed on landing and
@@ -98,16 +125,14 @@ export function createPlayerMesh() {
 
   const body = new THREE.Mesh(
     geometry,
-    new THREE.MeshStandardMaterial({
-      // A dark diffuse against a full amber emissive: amber light on an amber
-      // surface multiplies down to a dull orange, so the body's brightness comes
-      // from the emissive and only its shading from the light. Any more diffuse
-      // here and the hottest faces clip from amber to yellow-white.
+    amberSurface({
+      // A dark diffuse against a bright amber emissive: the body's brightness
+      // comes from the emissive and its shading from the (white) key light. The
+      // emissive is < 1 on purpose: full amber emissive on top of a lit amber
+      // diffuse clips both channels and the body turns yellow-white.
       color: 0x8a5f00,
-      emissive: AMBER,
-      emissiveIntensity: 1,
+      emissiveIntensity: PLAYER_EMISSIVE,
       roughness: 0.6,
-      metalness: 0,
     }),
   );
 
@@ -141,6 +166,8 @@ export function createPlayerMesh() {
   let squashLeft = 0;
   let wasOnGround = true;
 
+  // `dt` is RENDER-FRAME time: call this once per frame, not once per physics
+  // substep, or the squash and the trail's lifetime age several times too fast.
   function setState(player, dt) {
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
     group.position.x = player.x;
@@ -180,7 +207,9 @@ export function createTrail() {
         color: AMBER,
         transparent: true,
         opacity: 0,
-        blending: THREE.AdditiveBlending,
+        // Normal, not additive: the tiles are already at the top of the amber
+        // range, so anything additive on top of one clips red first and turns
+        // the pip yellow-white.
         depthWrite: false,
       }),
     );
@@ -231,17 +260,17 @@ export function createTrail() {
   return { group, push, update, reset };
 }
 
-// Hazards: amber stripes under a slow pulse, patched into the standard material
+// Hazards: amber stripes under a slow pulse, patched into the lit amber surface
 // so they keep the scene's lighting and only the pattern is new. The bands, not
 // the colour, are what stop a hazard reading as a tile worth standing on.
 export function createHazardMaterial() {
   const uniforms = { uTime: { value: 0 } };
-  const material = new THREE.MeshStandardMaterial({
-    color: AMBER,
-    emissive: AMBER,
-    emissiveIntensity: 0.6,
+  const material = amberSurface({
+    // Dimmer than a tile, because the stripe gain below multiplies the result:
+    // at full amber the lit bands would clip red and read as yellow.
+    color: 0xd99900,
+    emissiveIntensity: HAZARD_EMISSIVE,
     roughness: 0.35,
-    metalness: 0.2,
     flatShading: true,
   });
 
@@ -302,28 +331,25 @@ const goalGeometry = new THREE.OctahedronGeometry(GOAL_RADIUS, 0);
 export function createGoalMesh(goal) {
   const core = new THREE.Mesh(
     goalGeometry,
-    new THREE.MeshStandardMaterial({
+    amberSurface({
       // The same recipe as the player: at a dozen buffer pixels a faceted
       // diamond only reads by its silhouette, so the fill stays one flat amber.
       color: 0x8a5f00,
-      emissive: AMBER,
-      emissiveIntensity: 0.9,
+      emissiveIntensity: GOAL_EMISSIVE,
       roughness: 0.5,
       flatShading: true,
     }),
   );
 
-  const halo = new THREE.Mesh(
-    goalGeometry,
-    new THREE.MeshBasicMaterial({
-      color: AMBER,
-      side: THREE.BackSide,
-      transparent: true,
-      opacity: GOAL_HALO_OPACITY,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    }),
-  );
+  const haloMaterial = new THREE.MeshBasicMaterial({
+    color: AMBER,
+    side: THREE.BackSide,
+    transparent: true,
+    opacity: GOAL_HALO_OPACITY,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const halo = new THREE.Mesh(goalGeometry, haloMaterial);
   halo.scale.setScalar(GOAL_HALO);
 
   // The spin turns about the octahedron's own vertical, so the diamond's width
@@ -344,5 +370,13 @@ export function createGoalMesh(goal) {
     spinner.rotation.y += GOAL_SPIN_RATE * step;
   }
 
-  return { group, update };
+  // The two materials are allocated per goal, so a level rebuild must release
+  // them. The geometry is module-level and shared by every goal: never dispose
+  // it.
+  function dispose() {
+    core.material.dispose();
+    haloMaterial.dispose();
+  }
+
+  return { group, update, dispose };
 }

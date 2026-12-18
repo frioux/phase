@@ -42,14 +42,19 @@ export function makeWorld(getSolid, getHazard = () => false, bounds) {
   return { isSolid: getSolid, isHazard: getHazard, movers: [], bounds };
 }
 
+// The player's AABB, in the units physics uses. Exported so a renderer that
+// draws a body of this size cannot drift away from the box the sim collides.
+export const PLAYER_W = 0.6;
+export const PLAYER_H = 0.9;
+
 export function createPlayer(x, y) {
   return {
     x,
     y,
     vx: 0,
     vy: 0,
-    w: 0.6,
-    h: 0.9,
+    w: PLAYER_W,
+    h: PLAYER_H,
     onGround: false,
     coyote: 0,
     jumpBuffer: 0,
