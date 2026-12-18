@@ -181,7 +181,7 @@ git add src/grid.js test/grid.test.js && git commit -m "add dual-phase level gri
 - Produces:
   - `TUNING` object with the Global Constraints values.
   - `createPlayer(x, y) -> Player` where `Player = {x, y, vx, vy, w:0.6, h:0.9, onGround, coyote, jumpBuffer, facing:1, jumpHeld, trail:[]}`. `x,y` is the **bottom-centre** of the AABB.
-  - `makeWorld(getSolid) -> World` where `getSolid(x, y) -> boolean` maps a **world** coordinate to solidity, and `World` also exposes a `movers` array of `{x, y, w, h}` rects.
+  - `makeWorld(getSolid, getHazard, bounds) -> World` where `getSolid(x, y)`/`getHazard(x, y)` receive **floored integer tile coordinates** (physics floors before calling, so `isSolid` is never handed a float), `bounds` is `{minX, maxX}` and is REQUIRED for level worlds — pass `null` only for unbounded test worlds — and `World` also exposes a `movers` array of `{x, y, w, h}` rects.
   - `stepPlayer(player, input, world, dt) -> string[]` of events from `'jump' | 'land' | 'die' | 'bonk'`.
   - `input = {left:boolean, right:boolean, jump:boolean}`; `jump` edges are derived inside from `player.jumpHeld`.
   - `resolveAfterPhaseChange(player, world) -> boolean` — returns true if the player was pushed (used to snap a trail).
@@ -193,7 +193,7 @@ Movers are owned by this task because they are motion: they update *before* the 
 
 - [ ] **Step 1: Write the failing tests**
 
-A test-local `flatWorld(cols)` builds a `World` via `makeWorld` with a floor at y = 0 for all x below the player; `worldFromGrid(grid, phase)` builds one from Task 2's `isSolid`. Neither is exported from `src/physics.js`.
+A test-local `flatWorld(cols)` builds a `World` via `makeWorld(getSolid, getHazard, bounds)` with a floor at y = 0 for all x below the player; `worldFromGrid(grid, phase)` builds one from Task 2's `isSolid`. Neither is exported from `src/physics.js`.
 
 ```js
 test('player rests on the floor and reports onGround', () => {
