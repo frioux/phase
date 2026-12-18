@@ -1,0 +1,368 @@
+#!/usr/bin/env node
+// Headless playtester for PHASE. It plays a level with the REAL simulation —
+// stepPlayer/stepMovers/carryDelta from src/physics.js, driven by a search over
+// inputs — and returns the input trace of a route from start to goal.
+//
+// A found witness proves a level IS completable. The absence of one proves
+// nothing: the search is a beam search, so beams get pruned and states get
+// merged by a coarse hash. That is why a failed search reports 'UNVERIFIED' and
+// this file never says a level is unplayable.
+//
+// The search: one decision frame is 1/30 s (four 1/120 s substeps), nine actions
+// per frame, and a beam of the best-scoring states per depth.
+//
+// Usage: node tools/playtest.js [levelIndex]
+
+import { pathToFileURL } from 'node:url';
+import { parseLevel, mirrorPhase, isSolid, isHazard } from '../src/grid.js';
+import {
+  TUNING,
+  PLAYER_W,
+  PLAYER_H,
+  aabbOverlap,
+  carryDelta,
+  createPlayer,
+  makeWorld,
+  resolveAfterPhaseChange,
+  stepMovers,
+  stepPlayer,
+} from '../src/physics.js';
+import { LEVELS } from '../src/levels.js';
+
+const STEP = 1 / 120;
+// Beam bucketing granularity, in units/s of vertical velocity: about a fifth of a
+// second of gravity's pull, so a jump's rise, crest and fall land in different
+// buckets.
+const VY_BAND = 3;
+const JUMP_APEX = (TUNING.JUMP_V * TUNING.JUMP_V) / (2 * TUNING.GRAVITY);
+// One decision frame is 1/30 s, which is two frames of a 60 Hz display: fine
+// enough to jump and toggle deliberately, coarse enough to search.
+const SUBSTEPS = 4;
+
+// Four horizontal combinations (left, right, both, neither) crossed with jump
+// held or released, plus one frame that flips the phase instead. Both-direction
+// input is included because physics cancels it to zero, which is a useful
+// "stand still with momentum" intent.
+const ACTIONS = [];
+for (const left of [false, true]) {
+  for (const right of [false, true]) {
+    for (const jump of [false, true]) {
+      ACTIONS.push({ left, right, jump, toggle: false });
+    }
+  }
+}
+ACTIONS.push({ left: false, right: false, jump: false, toggle: true });
+
+// The world lookup physics asks, in grid terms. isSolid/isHazard take integer
+// tile coordinates; physics floors before calling.
+function worldFor(grid, phase) {
+  return makeWorld(
+    (x, y) => isSolid(grid, phase, x, y),
+    (x, y) => isHazard(grid, x, y),
+    { minX: 0, maxX: grid.w },
+  );
+}
+
+// Level data is shared and stepMovers mutates its movers, so a solve gets its
+// own copy; otherwise running two levels (or two tests) would inherit each
+// other's mover positions.
+function copyMovers(movers) {
+  return movers.map((m) => ({ ...m, from: { ...m.from }, to: { ...m.to } }));
+}
+
+function copyPlayer(p) {
+  return {
+    x: p.x,
+    y: p.y,
+    vx: p.vx,
+    vy: p.vy,
+    w: p.w,
+    h: p.h,
+    onGround: p.onGround,
+    coyote: p.coyote,
+    jumpBuffer: p.jumpBuffer,
+    facing: p.facing,
+    jumpHeld: p.jumpHeld,
+    trail: [],
+  };
+}
+
+// Mover positions depend only on how many substeps have run, not on the player,
+// so one timeline per depth serves every state in the beam. Recording the
+// pre-step top as well is what carryDelta needs, and writing all four fields
+// back per substep makes replaying the timeline idempotent for each state.
+function advanceMovers(movers, steps) {
+  const timeline = [];
+  for (let i = 0; i < steps; i++) {
+    stepMovers(movers, STEP);
+    timeline.push(movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY })));
+  }
+  return timeline;
+}
+
+function applyPose(movers, pose) {
+  for (let i = 0; i < movers.length; i++) {
+    const m = movers[i];
+    const s = pose[i];
+    m.x = s.x;
+    m.y = s.y;
+    m.prevX = s.prevX;
+    m.prevY = s.prevY;
+  }
+}
+
+// Rounded hard enough that near-identical states merge, fine enough that the
+// velocity and jump-held flag (which decides whether the next press is a fresh
+// edge) survive.
+function hashOf(player, phase) {
+  return [
+    Math.round(player.x * 4),
+    Math.round(player.y * 4),
+    Math.round(player.vx * 2),
+    Math.round(player.vy * 2),
+    player.onGround ? 1 : 0,
+    player.jumpHeld ? 1 : 0,
+    phase,
+  ].join(',');
+}
+
+function atGoal(player, goal) {
+  return aabbOverlap(
+    { x: player.x - PLAYER_W / 2, y: player.y, w: PLAYER_W, h: PLAYER_H },
+    { x: goal.x, y: goal.y, w: 1, h: 1 },
+  );
+}
+
+// Any solid tile within three rows under the feet: a proxy for "standing on
+// something or about to be". Ghost tiles are not solid, so footing is asked of
+// the state's own phase world.
+function hasFooting(world, player) {
+  const x0 = Math.floor(player.x - PLAYER_W / 2);
+  const x1 = Math.floor(player.x + PLAYER_W / 2);
+  const bottom = Math.floor(player.y) - 1;
+
+  for (let ty = bottom; ty > bottom - 3; ty--) {
+    for (let tx = x0; tx <= x1; tx++) {
+      if (world.isSolid(tx, ty)) return true;
+    }
+  }
+  return false;
+}
+
+// Higher is better, and the units are tiles of remaining work.
+//
+// The vertical term only punishes being so far BELOW the goal that no jump from
+// here reaches it. Penalising height itself is what kills a jump arc: every
+// state on the way up is momentarily further from the goal line than the state
+// that never left the ground, so a closeness score prunes the whole arc and the
+// beam ends up holding nothing but one-frame-old hops. One apex of height is
+// free, therefore, and everything above it is free too.
+function scoreOf(player, world, goal) {
+  const climb = Math.max(0, goal.cy - (player.y + JUMP_APEX));
+  let score = -Math.abs(goal.cx - player.x) - 2 * climb;
+  if (!hasFooting(world, player)) score -= 0.5;
+  return score;
+}
+
+// One decision frame for one state. Returns null when the state has to be
+// dropped: a 'die' event can repeat across substeps, so the first one is
+// terminal for this branch. Toggling happens at the top of the frame, exactly
+// as the game does it — the new layer is pushed out of before the frame runs.
+function stepFrame(node, action, poses, worlds, movers) {
+  const player = copyPlayer(node.player);
+  let phase = node.phase;
+
+  if (action.toggle) {
+    phase = phase === 'amber' ? 'black' : 'amber';
+    resolveAfterPhaseChange(player, worlds[phase]);
+  }
+
+  const world = worlds[phase];
+  const input = { left: action.left, right: action.right, jump: action.jump };
+
+  for (let i = 0; i < SUBSTEPS; i++) {
+    applyPose(movers, poses[i]);
+    const carried = carryDelta(player, world.movers);
+    player.x += carried.dx;
+    player.y += carried.dy;
+    const events = stepPlayer(player, input, world, STEP);
+    if (events.includes('die')) return null;
+  }
+
+  return { player, phase, action, parent: node };
+}
+
+// Ranking one generation by score alone collapses the beam. Every state at a
+// depth has been alive the same number of frames and mostly shares the same top
+// horizontal speed, so x differs by centimetres and the ranking is a coin toss —
+// and a coin toss throws away every state that is mid-jump, which is every state
+// a gap can be crossed from.
+//
+// So the generation is bucketed by vertical velocity (and phase), and each band
+// keeps its own best states by score. States inside a band have the same
+// vertical motion and are therefore comparable by progress; across bands each
+// keeps a foothold in the beam, so a jump taking off, cresting and landing all
+// survive to be chosen between later. Leftover slots go to the best scores.
+function pickBeam(entries, beamWidth) {
+  const buckets = new Map();
+  for (const entry of entries) {
+    const band = Math.round(entry.node.player.vy / VY_BAND);
+    const key = `${band}:${entry.node.phase}`;
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(entry);
+    else buckets.set(key, [entry]);
+  }
+
+  const quota = Math.max(1, Math.ceil(beamWidth / Math.max(1, buckets.size)));
+  const picked = [];
+  const overflow = [];
+  for (const bucket of buckets.values()) {
+    bucket.sort((a, b) => b.score - a.score);
+    picked.push(...bucket.slice(0, quota));
+    overflow.push(...bucket.slice(quota));
+  }
+
+  if (picked.length > beamWidth) {
+    return picked.sort((a, b) => b.score - a.score).slice(0, beamWidth).map((e) => e.node);
+  }
+
+  overflow.sort((a, b) => b.score - a.score);
+  picked.push(...overflow.slice(0, beamWidth - picked.length));
+  return picked.map((entry) => entry.node);
+}
+
+function traceOf(node) {
+  const trace = [];
+  for (let n = node; n.parent !== null; n = n.parent) trace.push(n.action);
+  return trace.reverse();
+}
+
+// Returns {status, trace, frames, expanded, solved}. `frames` is the depth the
+// search reached — the witness length on 'SOLVED', the depth at which a branch
+// died out on 'UNVERIFIED', and the depth the clock cut on 'TIMEOUT'.
+export function solve(levelDef, options = {}) {
+  const { maxDepth = 900, beamWidth = 400, timeBudgetMs = 4000 } = options;
+
+  const grid = parseLevel(levelDef);
+  if (levelDef.mirrorPhase) mirrorPhase(grid);
+  if (!grid.start) throw new Error(`${levelDef.name ?? '<unnamed>'}: level has no start`);
+  if (!grid.goal) throw new Error(`${levelDef.name ?? '<unnamed>'}: level has no goal`);
+
+  const movers = copyMovers(grid.movers ?? []);
+  // A mover keeps its own phase, so one that starts unplaced (no x yet) needs a
+  // zero step to land on its `from` point before anything reads its rect.
+  stepMovers(movers, 0);
+
+  const worlds = { amber: worldFor(grid, 'amber'), black: worldFor(grid, 'black') };
+  // physics collides against every mover the caller publishes, so each world
+  // only gets the movers solid in its own phase.
+  worlds.amber.movers = movers.filter((m) => (m.phase ?? 'amber') === 'amber');
+  worlds.black.movers = movers.filter((m) => (m.phase ?? 'amber') === 'black');
+
+  const goal = { x: grid.goal.x, y: grid.goal.y, cx: grid.goal.x + 0.5, cy: grid.goal.y + 0.5 };
+  const start = createPlayer(grid.start.x + 0.5, grid.start.y);
+  // The spawn tile's bottom edge is a surface to stand on, so the player opens
+  // the level grounded — otherwise a jump could never leave the first frame.
+  start.onGround = true;
+
+  const root = { player: start, phase: 'amber', action: null, parent: null };
+  let expanded = 0;
+  const startedAt = performance.now();
+  const outOfTime = () => performance.now() - startedAt > timeBudgetMs;
+
+  if (atGoal(start, goal)) {
+    return { status: 'SOLVED', solved: true, trace: [], frames: 0, expanded };
+  }
+
+  let beam = [root];
+  let depth = 0;
+
+  while (depth < maxDepth) {
+    // The clock is checked per depth on top of the per-action check below, so a
+    // wide beam cannot overshoot the budget by more than one generation.
+    if (outOfTime()) return { status: 'TIMEOUT', solved: false, trace: null, frames: depth, expanded };
+    depth += 1;
+
+    const poses = advanceMovers(movers, SUBSTEPS);
+    const bestByHash = new Map();
+
+    for (const node of beam) {
+      for (const action of ACTIONS) {
+        expanded += 1;
+        if ((expanded & 1023) === 0 && outOfTime()) {
+          return { status: 'TIMEOUT', solved: false, trace: null, frames: depth - 1, expanded };
+        }
+
+        const child = stepFrame(node, action, poses, worlds, movers);
+        if (child === null) continue;
+
+        if (atGoal(child.player, goal)) {
+          const trace = traceOf(child);
+          return { status: 'SOLVED', solved: true, trace, frames: trace.length, expanded };
+        }
+
+        const hash = hashOf(child.player, child.phase);
+        const score = scoreOf(child.player, worlds[child.phase], goal);
+        const incumbent = bestByHash.get(hash);
+        // Same rounded state, so the futures are the same shape: keep the more
+        // promising one rather than expanding both.
+        if (incumbent === undefined || score > incumbent.score) {
+          bestByHash.set(hash, { node: child, score });
+        }
+      }
+    }
+
+    beam = pickBeam([...bestByHash.values()], beamWidth);
+
+    // Every branch died: no witness at this depth, and nothing deeper either.
+    if (beam.length === 0) {
+      return { status: 'UNVERIFIED', solved: false, trace: null, frames: depth, expanded };
+    }
+  }
+
+  return { status: 'UNVERIFIED', solved: false, trace: null, frames: depth, expanded };
+}
+
+// The per-level table. A row is only 'SOLVED' when a witness exists, so the exit
+// code is 0 exactly when every selected level was actually played to its goal.
+function formatRow(level, index, result, ms) {
+  return [
+    String(index + 1).padStart(2),
+    level.name.padEnd(12),
+    result.status.padEnd(11),
+    String(result.frames).padStart(5),
+    String(result.expanded).padStart(9),
+    `${ms.toFixed(0)}ms`.padStart(7),
+  ].join('  ');
+}
+
+function main(argv) {
+  const arg = argv[2];
+  let indices = LEVELS.map((_, i) => i);
+
+  if (arg !== undefined) {
+    const levelIndex = Number(arg);
+    if (!Number.isInteger(levelIndex) || levelIndex < 0 || levelIndex >= LEVELS.length) {
+      console.error(`usage: node tools/playtest.js [levelIndex 0-${LEVELS.length - 1}]`);
+      return 2;
+    }
+    indices = [levelIndex];
+  }
+
+  console.log(['LV', 'NAME'.padEnd(12), 'STATUS'.padEnd(11), 'FRAMES', 'EXPANDED', 'TIME'].join('  '));
+
+  let allSolved = true;
+  for (const index of indices) {
+    const level = LEVELS[index];
+    const startedAt = performance.now();
+    const result = solve(level);
+    console.log(formatRow(level, index, result, performance.now() - startedAt));
+    if (result.status !== 'SOLVED') allSolved = false;
+  }
+
+  return allSolved ? 0 : 1;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exit(main(process.argv));
+}
