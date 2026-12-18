@@ -5,8 +5,10 @@ const PHASES = ['amber', 'black'];
 
 // Tile (col, row) is authored top-down but stored y-up: y = h - 1 - row.
 export function parseLevel(def) {
-  const amberRows = [...def.amber];
+  const amberRows = [...(def.amber ?? [])];
   const blackRows = [...(def.black ?? [])];
+  // Amber supplies w and h, so an empty amber layer has no shape to parse into.
+  if (amberRows.length === 0) throw new Error(`${def.name ?? '<unnamed>'}: amber has no rows`);
   const w = amberRows[0].length; // amber is the authoritative width
   const h = amberRows.length;
 
@@ -111,6 +113,20 @@ export function validateLevel(grid, name) {
           problems.push(`${name}: unknown character '${ch}' in ${phase} at row ${row} col ${col}`);
         } else if (ch === LEGEND.START) starts++;
         else if (ch === LEGEND.GOAL) goals++;
+      }
+    }
+  }
+
+  // Each layer is a separate string, so a lone '^' can still land on a cell that
+  // the other layer made '#'. Hazards are lethal yet never solid, so flag those.
+  for (const i of grid.hazards) {
+    const col = i % grid.w;
+    const y = Math.floor(i / grid.w);
+    const row = grid.h - 1 - y;
+
+    for (const phase of PHASES) {
+      if (isSolid(grid, phase, col, y)) {
+        problems.push(`${name}: hazard at row ${row} col ${col} is solid in ${phase}`);
       }
     }
   }
