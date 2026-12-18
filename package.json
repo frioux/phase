@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node --test --test-reporter=tap \"test/**/*.test.js\"",
-    "shot": "node tools/shot.js"
+    "shot": "node tools/shot.js",
+    "drive": "node tools/drive.js"
   },
   "dependencies": {
     "three": "^0.187.0"
