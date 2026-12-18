@@ -1,134 +1,75 @@
-// Entry point. Task 5 only needs the render path: a placeholder fixture level
-// drawn by src/scene.js, plus the `?shot=1` mode that renders exactly one frame
-// and raises `window.__ready` for tools/shot.js. The real game loop replaces
-// this file once the simulation is wired up.
+// Entry point for PHASE. This stage wires the level data into the render path:
+// `?shot=1&level=N&phase=` renders exactly one frame of LEVELS[N-1] and raises
+// `window.__ready` for tools/shot.js. There is no fixture and no second copy of
+// any level, so a screenshot labelled level 3 is level 3.
 //
-// Until src/levels.js exists, the fixture below stands in for level data: a
-// floor, platforms in both layers, one hazard and one mover.
+// The game loop (input, fixed steps, death and goal handling) replaces the
+// single-frame path in the next stage.
 
-import { parseLevel, validateLevel } from "./grid.js";
-import { createPlayer, stepMovers } from "./physics.js";
+import { mirrorPhase, parseLevel, validateLevel } from "./grid.js";
+import { stepMovers } from "./physics.js";
+import { LEVELS } from "./levels.js";
 import { createScene } from "./scene.js";
 import { createUI } from "./ui.js";
 
-const FIXTURE = {
-  name: "fixture",
-  amber: [
-    "........................",
-    "........................",
-    "..............####......",
-    "........................",
-    "......####..............",
-    "........................",
-    "....................###.",
-    "........................",
-    "......P............G....",
-    "########################",
-  ],
-  black: [
-    "........................",
-    "........................",
-    "........................",
-    "......####..............",
-    "........................",
-    "................####....",
-    "........................",
-    "........................",
-    "..........^^^...........",
-    "########....############",
-  ],
-  movers: [
-    // A slab that slides along the floor. Its bottom edge is exactly the floor's
-    // top surface, so a screenshot shows whether a mover is anchored at its
-    // bottom-left corner.
-    {
-      phase: "amber",
-      from: { x: 14, y: 1 },
-      to: { x: 18, y: 1 },
-      speed: 2,
-      w: 2,
-      h: 0.5,
-      t: 0.35,
-      dir: 1,
-    },
-  ],
-};
+// Long enough for the level card and the key prompt to finish their CSS fades
+// (160-180 ms), so a screenshot of either is never caught half-faded.
+const SHOT_SETTLE_MS = 260;
 
 const params = new URLSearchParams(window.location.search);
 const phase = params.get("phase") === "black" ? "black" : "amber";
 const canvas = document.getElementById("c");
-// Long enough for the level card and the key prompt to finish their CSS fades
-// (160-180 ms), so a screenshot of either is never caught half-faded. Only shot
-// mode waits on it.
-const SHOT_SETTLE_MS = 260;
-const grid = parseLevel(FIXTURE);
 
-// A hand-typed fixture is only worth anything if it parses into the shape it
-// looks like, so a typo is loud here rather than a strange screenshot.
-const problems = validateLevel(grid, FIXTURE.name);
+// `?level=N` is 1-based and out-of-range falls back to the first level, which is
+// what a hand-typed URL gets instead of a blank page.
+const requested = Number(params.get("level"));
+const index =
+  Number.isInteger(requested) && requested >= 1 && requested <= LEVELS.length ? requested - 1 : 0;
+
+const def = LEVELS[index];
+const grid = parseLevel(def);
+// Parsing is lenient: a ragged row or a typo'd character becomes an empty cell,
+// and the shot would then show a hole where a floor was drawn. Checked before
+// mirroring, because a mirrored layer carries its own copy of the start and goal.
+const problems = validateLevel(grid, def.name);
 if (problems.length > 0) throw new Error(problems.join("\n"));
+if (def.mirrorPhase) mirrorPhase(grid);
+// A mover has no rect until it has been stepped once, and the scene draws it
+// from that rect; a zero step lands it on its authored `from` point.
+stepMovers(grid.movers, 0);
 
 const view = createScene(canvas);
 const ui = createUI();
+
 view.setPhase(phase);
-// The loop steps movers before the player, so a build needs one step to place
-// them at their starting t instead of leaving their rect unset.
-stepMovers(grid.movers, 0);
 view.buildLevel(grid);
+ui.setLevel(index + 1, def.name);
+ui.setTimers(0, 0);
+ui.setPhase(phase);
+ui.setDeaths(0);
 
-if (params.get("shot") === "1") {
-  // One frame has no history behind it, so the trail is fed the fall that led to
-  // the spawn: without it a screenshot could never show whether the trail reads.
-  // The arc is a stand-in for the simulation, which the game loop owns.
-  //
-  // `?px=` moves where that arc lands, so a shot can put the player at either end
-  // of the level and prove the camera's clamp. The camera is snapped onto the final
-  // pose instead of left easing behind the stand-in arc.
-  const px = params.get("px");
-  const landX = px !== null && Number.isFinite(Number(px)) ? Number(px) : grid.start.x + 0.5;
-  const pose = createPlayer(landX + 2.4, grid.start.y);
-  const frames = 14;
-  for (let i = 0; i <= frames; i++) {
-    const t = i / frames; // 0 at the top of the arc, 1 standing on the start
-    pose.x = landX + 2.4 * (1 - t);
-    pose.y = grid.start.y + 1.6 * (1 - t) * (1 - t);
-    view.updatePlayer(pose, 1 / 60);
-  }
-  view.resetCamera(pose);
-
-  // The HUD is populated from the same fixture the shot renders, so a screenshot
-  // shows the real widgets rather than empty boxes. The game loop feeds these
-  // calls from the simulation in Task 12; when it does, this block is deletable
-  // on its own.
-  ui.setLevel(1, FIXTURE.name);
-  ui.setTimers(0, 0);
-  ui.setPhase(phase);
-  ui.setDeaths(0);
-
-  // `?card=1` and `?hint=1` raise the two DOM layers shot mode can otherwise not
-  // show. They are raised before the render so they sit over a drawn frame.
-  const card = params.get("card") === "1";
-  const hint = params.get("hint") === "1";
-  if (hint) ui.hint("shift to toggle  ·  space to jump");
-  if (card) ui.showCard("Level 1", "the amber world is solid. the ghost is not.");
-
-  // One frame is all a screenshot needs, and drawing it inside a frame callback
-  // is what lets the compositor capture the buffer.
-  requestAnimationFrame(() => {
-    view.render(0);
-    // A fading layer must be finished before the shot is taken, or the card would
-    // be captured half-transparent.
-    if (card || hint) setTimeout(() => (window.__ready = true), SHOT_SETTLE_MS);
-    else window.__ready = true;
-  });
-} else {
-  let last = performance.now();
-  const loop = () => {
-    const now = performance.now();
-    const dt = Math.min((now - last) / 1000, 0.1);
-    last = now;
-    view.render(dt);
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
+// `?px=` puts the body at that column, which pins the camera against either level
+// edge and proves the clamp; the camera briefly eases, so it is snapped onto the
+// final pose instead of being left behind.
+const px = params.get("px");
+if (px !== null && Number.isFinite(Number(px))) {
+  const body = { x: Number(px), y: grid.start.y, vy: 0, onGround: true };
+  view.updatePlayer(body, 0);
+  view.resetCamera(body);
 }
+
+// `?card=1` and `?hint=1` raise the two DOM layers a canvas capture could not
+// otherwise show. The card is told to keep itself up: the capture waits on a
+// fade, and a 1.1 s card would expire under a slow screenshot.
+const card = params.get("card") === "1";
+const hint = params.get("hint") === "1";
+if (hint) ui.hint("shift to toggle  ·  space to jump");
+if (card) ui.showCard(`Level ${index + 1}`, def.name, 0);
+
+// One frame is all a screenshot needs, and drawing it inside a frame callback is
+// what lets the compositor capture the buffer.
+requestAnimationFrame(() => {
+  view.render(0);
+  if (card || hint) setTimeout(() => (window.__ready = true), SHOT_SETTLE_MS);
+  else window.__ready = true;
+});

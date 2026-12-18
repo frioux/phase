@@ -86,12 +86,16 @@ export function createUI() {
     hintEl.classList.remove("is-visible");
   }
 
-  function showCard(title, sub) {
+  // `seconds` overrides the default lifetime; a caller that owns the dismissal
+  // — the title screen and the run-complete card, which wait on the player —
+  // passes 0.
+  function showCard(title, sub, seconds = CARD_SECONDS) {
     setText(cardTitle, title ?? "");
     setText(cardSub, sub ?? "");
     card.classList.add("is-visible");
     clearTimeout(cardTimer);
-    cardTimer = setTimeout(hideCard, CARD_MS);
+    cardTimer = null;
+    if (seconds > 0) cardTimer = setTimeout(hideCard, seconds * 1000);
   }
 
   function hideCard() {
