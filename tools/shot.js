@@ -33,19 +33,24 @@ const LIT_THRESHOLD = 90;
 // that is meant to be nearly black (the level card) needs a lower floor, which
 // is what --min-lit sets.
 const MIN_LIT_FRACTION = 0.01;
+// The floor --min-lit may not go below: a tenth of the default. Zero would accept
+// an entirely black canvas, which is the one thing this guard exists to reject.
+const MIN_LIT_FLOOR = MIN_LIT_FRACTION / 10;
 
 const argv = process.argv.slice(2);
 const level = argv.find((arg) => !arg.startsWith("--")) ?? "1";
 const phase = readFlag(argv, "phase") ?? "amber";
 const px = readFlag(argv, "px");
-// `--card` and `--hint` raise shot mode's level card and key prompt. They are DOM
-// layers over the canvas, so a canvas-only capture could never show them.
+// `--card=1` and `--hint=1` raise shot mode's level card and key prompt. They are
+// DOM layers over the canvas, so a canvas-only capture could never show them.
 const card = readFlag(argv, "card");
 const hint = readFlag(argv, "hint");
 const minLit = Number(readFlag(argv, "min-lit") ?? MIN_LIT_FRACTION);
 
-if (!Number.isFinite(minLit) || minLit < 0) {
-  console.error(`--min-lit must be a non-negative number, got ${readFlag(argv, "min-lit")}`);
+if (!Number.isFinite(minLit) || minLit < MIN_LIT_FLOOR) {
+  console.error(
+    `--min-lit must be a number of at least ${MIN_LIT_FLOOR}, got ${readFlag(argv, "min-lit")}`,
+  );
   process.exit(1);
 }
 const baseUrl = process.env.PHASE_URL ?? "http://localhost:5173";

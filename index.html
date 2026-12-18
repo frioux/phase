@@ -116,14 +116,16 @@
       }
 
       /* Fixed-width values keep the two clocks in a column of their own, so a
-         minute rolling over moves nothing else on screen. */
+         minute rolling over moves nothing else on screen. Eight characters is
+         the widest a clock gets before a run passes the hour. */
       #hud-clocks .hud-value {
-        min-width: 7ch;
+        min-width: 8ch;
         text-align: right;
       }
 
       /* A key prompt sits over the floor tiles at the bottom of the frame, so it
-         carries its own dark plate: amber on lit amber is not readable. */
+         carries its own dark plate: amber on lit amber is not readable. It clears
+         itself after HINT_SECONDS in src/ui.js. */
       #hud-hint {
         position: absolute;
         left: 50%;

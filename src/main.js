@@ -55,6 +55,7 @@ const FIXTURE = {
 };
 
 const params = new URLSearchParams(window.location.search);
+const phase = params.get("phase") === "black" ? "black" : "amber";
 const canvas = document.getElementById("c");
 // Long enough for the level card and the key prompt to finish their CSS fades
 // (160-180 ms), so a screenshot of either is never caught half-faded. Only shot
@@ -69,7 +70,7 @@ if (problems.length > 0) throw new Error(problems.join("\n"));
 
 const view = createScene(canvas);
 const ui = createUI();
-view.setPhase(params.get("phase") === "black" ? "black" : "amber");
+view.setPhase(phase);
 // The loop steps movers before the player, so a build needs one step to place
 // them at their starting t instead of leaving their rect unset.
 stepMovers(grid.movers, 0);
@@ -101,7 +102,7 @@ if (params.get("shot") === "1") {
   // on its own.
   ui.setLevel(1, FIXTURE.name);
   ui.setTimers(0, 0);
-  ui.setPhase(params.get("phase") === "black" ? "black" : "amber");
+  ui.setPhase(phase);
   ui.setDeaths(0);
 
   // `?card=1` and `?hint=1` raise the two DOM layers shot mode can otherwise not

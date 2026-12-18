@@ -12,6 +12,11 @@
 const CARD_SECONDS = 1.1;
 const CARD_MS = CARD_SECONDS * 1000;
 
+// How long a key prompt stays up by default. Long enough to read one short line
+// twice, short enough that the plate is gone before the player is standing on
+// the thing it is talking about.
+const HINT_SECONDS = 3;
+
 const PHASES = ["amber", "black"];
 
 export function createUI() {
@@ -34,6 +39,7 @@ export function createUI() {
   }
 
   let cardTimer = null;
+  let hintTimer = null;
 
   function setLevel(number, name) {
     setText(levelNum, String(number).padStart(2, "0"));
@@ -56,14 +62,27 @@ export function createUI() {
     }
   }
 
-  // A key prompt for a level that introduces a button. An empty or missing text
-  // clears it: the caller owns how long a hint stays up.
-  function hint(text) {
+  // A key prompt for a level that introduces a button. The prompt clears itself,
+  // because the plate is opaque, horizontally centred exactly where the player
+  // usually stands, and never wraps: a hint that outlives its moment permanently
+  // hides the player. `seconds` overrides the default lifetime; a caller that
+  // wants to own the dismissal passes 0.
+  function hint(text, seconds = HINT_SECONDS) {
+    clearTimeout(hintTimer);
+    hintTimer = null;
     if (typeof text === "string" && text.length > 0) {
       setText(hintEl, text);
       hintEl.classList.add("is-visible");
+      if (seconds > 0) hintTimer = setTimeout(hideHint, seconds * 1000);
       return;
     }
+    // No text means the caller is clearing it, not just letting the fade run.
+    setText(hintEl, "");
+    hintEl.classList.remove("is-visible");
+  }
+
+  function hideHint() {
+    hintTimer = null;
     hintEl.classList.remove("is-visible");
   }
 
@@ -90,8 +109,10 @@ export function createUI() {
     flashEl.classList.add("is-firing");
   }
 
+  // Deaths is a count the loop increments; anything that is not a finite
+  // non-negative number is a zero rather than `NaN` on screen.
   function setDeaths(count) {
-    setText(deaths, String(count));
+    setText(deaths, String(Number.isFinite(count) && count > 0 ? count : 0));
   }
 
   return {
@@ -106,13 +127,15 @@ export function createUI() {
   };
 }
 
-// Minutes and hundredths, always seven characters, so the clocks line up as a
-// column and a digit never shifts anything around it.
-function formatClock(seconds) {
+// Minutes and hundredths, always eight characters, so the clocks line up as a
+// column and a digit never shifts anything around it. The minutes are padded
+// because a five-level run with deaths can cross ten minutes, and an unpadded
+// `10:00.00` would widen the whole clock block mid-game.
+export function formatClock(seconds) {
   const total = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 100) / 100 : 0;
   const minutes = Math.floor(total / 60);
   const rest = total - minutes * 60;
-  return `${minutes}:${rest.toFixed(2).padStart(5, "0")}`;
+  return `${String(minutes).padStart(2, "0")}:${rest.toFixed(2).padStart(5, "0")}`;
 }
 
 // Assigning the same string every frame would invalidate style for nothing, and
