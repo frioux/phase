@@ -100,6 +100,9 @@ export function createAudio() {
   // One voiced note: the waveform, a pitch ramp, and a gain envelope that starts
   // at silence and decays exponentially, which is what makes it dry. `freq`
   // defaults to the spec's pitch and is overridden note by note in the arpeggio.
+  //
+  // `onended` is the cleanup: a session makes an unbounded number of one-shot
+  // nodes, and a stopped node that is still connected stays in the graph.
   function tone(ctx, spec, at, { freq = spec.freq, freqEnd, peak, dur = spec.dur }) {
     const start = ctx.currentTime + at;
     const oscillator = ctx.createOscillator();
@@ -114,6 +117,10 @@ export function createAudio() {
     gain.gain.exponentialRampToValueAtTime(peak, start + ATTACK);
     gain.gain.exponentialRampToValueAtTime(SILENCE, start + dur);
 
+    oscillator.onended = () => {
+      oscillator.disconnect();
+      gain.disconnect();
+    };
     oscillator.connect(gain).connect(master);
     oscillator.start(start);
     oscillator.stop(start + dur + 0.02);
@@ -144,6 +151,12 @@ export function createAudio() {
     gain.gain.exponentialRampToValueAtTime(SILENCE, start + spec.dur);
 
     source.connect(band).connect(gain).connect(master);
+    // The source owns the teardown for the whole graph it fed, filter included.
+    source.onended = () => {
+      source.disconnect();
+      band.disconnect();
+      gain.disconnect();
+    };
     source.start(start);
     source.stop(start + spec.dur + 0.02);
   }
