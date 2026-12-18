@@ -124,21 +124,50 @@ test('solver reports a walled level unverified, not unplayable', () => {
 // mover pose would show up first; Calibration and First Light have none. A level
 // the search cannot finish is only 'UNVERIFIED' — never a replay failure.
 test('every witness replays to the goal from the level start', () => {
+  const solved = [];
   for (const def of LEVELS) {
-    const result = solve(def);
-    if (result.status !== 'SOLVED') {
-      assert.ok(STATUSES.has(result.status), `${def.name}: ${result.status}`);
-      continue;
-    }
+    // The wall clock, not the search, decides a TIMEOUT, and `node --test` runs
+    // files in parallel: the budget is generous so machine load cannot fail this.
+    const result = solve(def, { timeBudgetMs: 60000 });
+    assert.equal(result.status, 'SOLVED', `${def.name}: ${result.status}`);
+    solved.push(def.name);
     const { grid, player } = replayWitness(def, result.trace);
     assert.ok(inGoal(grid, player), `${def.name}: witness ends at ${player.x},${player.y}`);
   }
+  // Pinned: without this, a regression that leaves levels UNVERIFIED passes.
+  assert.equal(solved.length, LEVELS.length);
+});
+
+// Directed proof of the frame-start pose rule. The wall at column 6 is solid in
+// both layers and the goal sits behind it, so the rising black mover is the only
+// way up. The player has to toggle while their rect is inside that mover: the
+// push out of the new layer's solid is what puts them on its top, and from there
+// they can clear the wall. Resolve the toggle against any other pose — the frame
+// end the previously expanded sibling left behind — and the witness stops
+// replaying, which is the regression this pins.
+const LIFTED = {
+  name: 'lift',
+  amber: ['........', '......#G', '.P....#.', '########'],
+  black: ['........', '......#.', '......#.', '########'],
+  movers: [
+    { phase: 'black', from: { x: 3, y: 1 }, to: { x: 3, y: 2.5 }, speed: 3, w: 2, h: 1, t: 0, dir: 1 },
+  ],
+};
+
+test('a toggle inside a mover replays from the frame-start pose', () => {
+  const result = solve(LIFTED, { maxDepth: 250, beamWidth: 250, timeBudgetMs: 60000 });
+  assert.equal(result.status, 'SOLVED');
+  assert.ok(result.trace.some((action) => action.toggle), 'witness has to take the lift');
+
+  const { grid, player } = replayWitness(LIFTED, result.trace);
+  assert.ok(inGoal(grid, player), `witness ends at ${player.x},${player.y}`);
 });
 
 test('two identical solves return the same trace', () => {
   const def = levelNamed('Crosscut');
-  const first = solve(def);
-  const second = solve(def);
+  // A 60 s budget keeps a loaded machine from turning determinism into TIMEOUT.
+  const first = solve(def, { timeBudgetMs: 60000 });
+  const second = solve(def, { timeBudgetMs: 60000 });
   assert.equal(first.status, 'SOLVED');
   assert.deepEqual(second.trace, first.trace);
   assert.equal(second.frames, first.frames);

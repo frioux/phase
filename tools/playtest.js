@@ -11,6 +11,11 @@
 // The search: one decision frame is 1/30 s (four 1/120 s substeps), sixteen
 // actions per frame, and a beam of the best-scoring states per depth.
 //
+// Every level is validated before it is searched: exactly one P and one G, and
+// both layers sized like the amber layer. That is stricter than mirrorPhase
+// authoring tolerates, where a layer's own marker copy or a short row only
+// looks harmless.
+//
 // Usage: node tools/playtest.js [levelIndex] [--trace] [--budget=<ms>]
 
 import { pathToFileURL } from 'node:url';
@@ -111,11 +116,13 @@ function copyPlayer(p) {
 // key is pressed — not whatever substep of this frame the previously expanded
 // sibling left the shared movers on.
 function advanceMovers(movers, steps) {
-  const before = movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY }));
+  const before = movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY, t: m.t, dir: m.dir }));
   const timeline = [];
   for (let i = 0; i < steps; i++) {
     stepMovers(movers, STEP);
-    timeline.push(movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY })));
+    timeline.push(
+      movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY, t: m.t, dir: m.dir })),
+    );
   }
   return { before, timeline };
 }
@@ -128,6 +135,11 @@ function applyPose(movers, pose) {
     m.y = s.y;
     m.prevX = s.prevX;
     m.prevY = s.prevY;
+    // t and dir are the clock, not the pose: without them the shared movers
+    // keep advancing through 64 x beamSize substeps per depth, and the next
+    // depth's timeline is generated from that drifted t.
+    m.t = s.t;
+    m.dir = s.dir;
   }
 }
 
@@ -353,6 +365,9 @@ export function solve(levelDef, options = {}) {
       }
     }
 
+    // An action that died mid-frame left the shared movers part-way through
+    // the timeline; the next depth's `before` has to be the frame-end pose.
+    applyPose(movers, frame.timeline[SUBSTEPS - 1]);
     beam = pickBeam([...bestByHash.values()], beamWidth);
 
     // Every branch died: no witness at this depth, and nothing deeper either.
@@ -424,7 +439,8 @@ function main(argv) {
     } catch (error) {
       // A level that does not validate is an authoring bug, not a search result,
       // so it gets its message rather than a stack trace.
-      console.error(`${level.name}: ${error.message}`);
+      // validateLevel already prefixes the level name.
+      console.error(error.message);
       allSolved = false;
       continue;
     }
