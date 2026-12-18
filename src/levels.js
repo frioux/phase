@@ -136,7 +136,9 @@ export const LEVELS = [
     // The floor strips overlap their neighbours by three tiles, so there is a
     // three-tile window to toggle in and you never stand over nothing. The climb
     // is a staircase of alternating one-tile ledges: each step needs the layer
-    // you are not in.
+    // you are not in. Every step of it is a one-tile gap with a one-tile rise
+    // (black 32-33 -> amber 35-36 -> black 38-39 -> amber 41-42 -> the platform),
+    // which is inside one jump's reach from a run.
     black: [
       "............................................................",
       "............................................................",
@@ -148,7 +150,7 @@ export const LEVELS = [
       "............................................................",
       "............................................................",
       "............................................................",
-      "......................................................##....",
+      "......................................##....................",
       "............................................................",
       "................................##..........................",
       "#####.....########..###########.............................",
