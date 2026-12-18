@@ -83,7 +83,7 @@ git add -A && git commit -m "scaffold vite + three + node test harness"
   - `isHazard(grid, x, y) -> boolean`
   - `isFree(grid, phase, x, y) -> boolean` — in bounds, not solid in `phase`, not hazard
   - `mirrorPhase(grid) -> Grid` — copies amber solids into black, returns the same grid
-  - `validateLevel(grid, name) -> string[]` — returns problems; empty array means valid. It reports: ragged rows (rows must all be `w` long), unknown characters, and anything other than exactly one `P` and one `G`. A hazard cannot share a cell with a solid because they are different characters, so that is not checked here.
+  - `validateLevel(grid, name) -> string[]` — returns problems; empty array means valid. It reports: ragged rows (rows must all be `w` long), unknown characters, and anything other than exactly one `P` and one `G`. A hazard IS rejected when it lands on a cell that is solid in either layer (`#` in amber, `^` in black at the same cell are different characters in different strings and do coexist), because the global constraint is that hazards are never solid.
   - `phaseOf(grid, x, y) -> 'amber'|'black'|null` — returns `null` for empty and hazard cells
 
 - [ ] **Step 1: Write the failing tests**
