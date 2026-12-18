@@ -16,20 +16,17 @@ const DT = 1 / 120;
 
 // Floor tiles occupy row y = -1 (top at y = 0) across [0, cols); nothing else is solid.
 function flatWorld(cols = 20) {
-  const world = makeWorld((x, y) => y === -1 && x >= 0 && x < cols);
-  world.bounds = { minX: 0, maxX: cols };
-  return world;
+  return makeWorld((x, y) => y === -1 && x >= 0 && x < cols, () => false, { minX: 0, maxX: cols });
 }
 
 // isSolid/isHazard read a fractional coordinate as free, so world coordinates
 // must become tile indices before the grid is asked.
 function worldFromGrid(grid, phase) {
-  const world = makeWorld(
+  return makeWorld(
     (x, y) => isSolid(grid, phase, Math.floor(x), Math.floor(y)),
     (x, y) => isHazard(grid, Math.floor(x), Math.floor(y)),
+    { minX: 0, maxX: grid.w },
   );
-  world.bounds = { minX: 0, maxX: grid.w };
-  return world;
 }
 
 function run(player, input, world, frames) {
@@ -92,7 +89,7 @@ test('holding jump does not double jump', () => {
 });
 
 test('holding jump across a ledge does not jump without a fresh press', () => {
-  const w = makeWorld((x, y) => y === -1 && x < 4); // ledge ends at x = 4
+  const w = makeWorld((x, y) => y === -1 && x < 4, () => false, { minX: 0, maxX: 4 }); // ledge ends at x = 4
   const p = createPlayer(1, 0);
   const events = run(p, { right: true, jump: true }, w, 300);
   assert.equal(events.filter(e => e === 'jump').length, 1);
@@ -108,7 +105,7 @@ test('landing from a fall is exactly one land event', () => {
 });
 
 test('coyote time allows a jump just after walking off a ledge', () => {
-  const w = makeWorld((x, y) => y === -1 && x < 4); // ledge ends at x = 4
+  const w = makeWorld((x, y) => y === -1 && x < 4, () => false, { minX: 0, maxX: 4 }); // ledge ends at x = 4
   const p = createPlayer(3.5, 0);
   let airborne = false;
   for (let i = 0; i < 200 && !airborne; i++) {
@@ -122,7 +119,7 @@ test('coyote time allows a jump just after walking off a ledge', () => {
 });
 
 test('coyote time expires once it has been spent', () => {
-  const w = makeWorld((x, y) => y === -1 && x < 4);
+  const w = makeWorld((x, y) => y === -1 && x < 4, () => false, { minX: 0, maxX: 4 });
   const p = createPlayer(3.5, 0);
   let airborne = false;
   for (let i = 0; i < 200 && !airborne; i++) {
@@ -179,8 +176,8 @@ test('resolveAfterPhaseChange pushes a falling player up onto a new tile', () =>
 });
 
 test('resolveAfterPhaseChange pushes sideways out of a wall, never outside bounds', () => {
-  const w = makeWorld((x, y) => y === -1 || (x === 0 && y === 0)); // wall in the left edge column
-  w.bounds = { minX: 0, maxX: 20 };
+  // Wall in the left edge column, so the bound is what keeps the push inward.
+  const w = makeWorld((x, y) => y === -1 || (x === 0 && y === 0), () => false, { minX: 0, maxX: 20 });
   const p = createPlayer(0.4, 0);
 
   assert.equal(resolveAfterPhaseChange(p, w), true);
@@ -188,9 +185,53 @@ test('resolveAfterPhaseChange pushes sideways out of a wall, never outside bound
   assert.ok(p.x - p.w / 2 >= 1 - 1e-9, `right of the wall, x ${p.x}`); // clear of the wall's right face
 });
 
+test('makeWorld refuses a world with no bounds argument', () => {
+  assert.throws(() => makeWorld(() => false), TypeError);
+  assert.equal(makeWorld(() => false, () => false, null).bounds, null);
+});
+
 test('resolveAfterPhaseChange reports nothing when the player is clear', () => {
   const p = createPlayer(1, 3);
   assert.equal(resolveAfterPhaseChange(p, flatWorld()), false);
+});
+
+// The catch-up has to work off the tile layer too, not just published movers.
+test('resolveAfterPhaseChange catches a falling player on top of a new tile', () => {
+  const grid = parseLevel({ name: 'c', amber: ['....', '....', '....'], black: ['....', '.##.', '....'] });
+  // Tile (1, 1) is solid in black only, its top at y = 2; feet 0.3 below it.
+  const p = createPlayer(1.5, 1.7);
+  p.vy = -3;
+
+  assert.equal(resolveAfterPhaseChange(p, worldFromGrid(grid, 'black')), true);
+  assert.ok(Math.abs(p.y - 2) < 1e-9, `y ${p.y}`);
+  assert.equal(p.vy, 0);
+  assert.equal(p.onGround, true);
+});
+
+// A falling player too deep for the catch-up takes the shortest-axis path.
+test('resolveAfterPhaseChange skips a catch-up deeper than CATCH_UP_MAX', () => {
+  const grid = parseLevel({ name: 'd', amber: ['....', '....', '....'], black: ['....', '.#..', '....'] });
+  // Feet 0.6 below the tile top at y = 2, past CATCH_UP_MAX, and only 0.25 of
+  // the player hangs over the tile's right face, so that push is the cheapest.
+  const p = createPlayer(2.05, 1.4);
+  p.vy = -3;
+
+  assert.equal(resolveAfterPhaseChange(p, worldFromGrid(grid, 'black')), true);
+  assert.ok(Math.abs(p.x - 2.3) < 1e-9, `x ${p.x}`);
+  assert.ok(Math.abs(p.y - 1.4) < 1e-9, `pushed sideways, not up, y ${p.y}`);
+  assert.equal(p.onGround, false);
+});
+
+// The sampled cell range is inclusive, so a head landing exactly on a cell
+// boundary touches the cell above without overlapping it.
+test('a hazard cell the player only touches is not lethal', () => {
+  const grid = parseLevel({ name: 'hb', amber: ['.^.', '...', '###'], black: ['...', '...', '...'] });
+  const p = createPlayer(1.5, 1.1); // feet 1.1, head exactly on the hazard row's underside
+  p.vy = TUNING.GRAVITY * DT; // cancels this step's gravity, so the head stays on the boundary
+
+  const events = stepPlayer(p, {}, worldFromGrid(grid, 'amber'), DT);
+  assert.ok(Math.abs(p.y - 1.1) < 1e-9, `y ${p.y}`);
+  assert.ok(!events.includes('die'), `events ${events.join(',')}`);
 });
 
 test('falling below DEATH_Y emits die', () => {
@@ -220,7 +261,7 @@ test('a hazard tile is lethal', () => {
 test('a mover carries a standing player', () => {
   const mover = { phase: 'amber', from: { x: 0, y: 0 }, to: { x: 10, y: 0 }, speed: 2, w: 4, h: 0.9, t: 0, dir: 1 };
   const movers = [mover];
-  const w = makeWorld(() => false);
+  const w = makeWorld(() => false, () => false, null);
   w.movers = movers;
   const p = createPlayer(1, 0.9); // feet on the mover's top (0 + 0.9)
   // The order main.js uses: movers first, then carry, then the player integrates.
@@ -245,6 +286,32 @@ test('a mover carries a standing player', () => {
 
 test('carryDelta is zero with no mover underfoot', () => {
   assert.deepEqual(carryDelta(createPlayer(1, 0.9), []), { dx: 0, dy: 0 });
+});
+
+// A mover descending faster than a step's travel moves its top away from the
+// player's feet before carryDelta runs, so contact has to be tested against the
+// pre-step top; otherwise the player is unsupported, re-lands through the Y
+// resolve every frame, and emits 'land' each time.
+test('a descending mover carries a standing player without land-spam', () => {
+  const mover = { phase: 'amber', from: { x: 0, y: 2 }, to: { x: 0, y: 0 }, speed: 0.5, w: 4, h: 0.9, t: 0, dir: 1 };
+  const movers = [mover];
+  const w = makeWorld(() => false, () => false, null);
+  w.movers = movers;
+  const p = createPlayer(1, 2.9); // feet on the mover's top before it moves (2 + 0.9)
+
+  const events = [];
+  for (let i = 0; i < 60; i++) {
+    stepMovers(movers, DT);
+    const carried = carryDelta(p, movers);
+    p.x += carried.dx;
+    p.y += carried.dy;
+    events.push(...stepPlayer(p, {}, w, DT));
+  }
+
+  assert.equal(p.onGround, true);
+  assert.ok(p.y < 2.9, `rode the mover down, y ${p.y}`);
+  assert.ok(Math.abs(p.y - (mover.y + mover.h)) < 1e-6, `y ${p.y} vs top ${mover.y + mover.h}`);
+  assert.equal(events.filter(e => e === 'land').length, 1, `events ${events.join(',')}`);
 });
 
 test('movers ping-pong between from and to', () => {

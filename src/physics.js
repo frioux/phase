@@ -5,6 +5,10 @@
 // vy is positive upward: a jump is vy > 0, falling is vy < 0, and DEATH_Y is
 // below the level. y is the bottom-centre of the player's AABB, so the feet of
 // a player standing on a tile whose top is T sit at exactly y = T.
+//
+// Level worlds MUST pass `bounds` to makeWorld: the phase push-out refuses any
+// escape that would eject the player out of the level sideways, and a world
+// built without bounds cannot honour that.
 
 export const TUNING = Object.freeze({
   GRAVITY: 60,
@@ -26,12 +30,16 @@ export const TUNING = Object.freeze({
 const CARRY_TOP_EPSILON = 1e-3;
 const EPSILON = 1e-9;
 
-// `getSolid(x, y)` takes world coordinates and must answer for the tile that
-// contains them; `getHazard(x, y)` does the same for lethal cells. `bounds` is
-// optional (`{minX, maxX}`) and only stops a push-out ejecting the player out
-// of the level sideways.
-export function makeWorld(getSolid, getHazard = () => false) {
-  return { isSolid: getSolid, isHazard: getHazard, movers: [], bounds: null };
+// `getSolid(tileX, tileY)` receives floored integer tile coordinates and must
+// answer for the tile at that index; `getHazard(tileX, tileY)` does the same for
+// lethal cells. `bounds` (`{minX, maxX}`) is required: level worlds must pass
+// their extent, because it is what stops a push-out ejecting the player out of
+// the level sideways. Pass `null` explicitly for an unbounded world.
+export function makeWorld(getSolid, getHazard = () => false, bounds) {
+  if (bounds === undefined) {
+    throw new TypeError('makeWorld: bounds is required; pass null for an unbounded world');
+  }
+  return { isSolid: getSolid, isHazard: getHazard, movers: [], bounds };
 }
 
 export function createPlayer(x, y) {
@@ -54,10 +62,13 @@ export function createPlayer(x, y) {
 export function stepPlayer(player, input, world, dt) {
   const events = [];
   const jump = input.jump === true;
+  // Both edges are read before jumpHeld is updated for this frame.
+  const jumpPressed = jump && !player.jumpHeld;
+  const jumpReleased = !jump && player.jumpHeld;
   const wasOnGround = player.onGround;
 
   // 1. Derive the press edge: a buffered press survives a few frames of air.
-  if (jump && !player.jumpHeld) player.jumpBuffer = TUNING.JUMP_BUFFER;
+  if (jumpPressed) player.jumpBuffer = TUNING.JUMP_BUFFER;
   else player.jumpBuffer = Math.max(0, player.jumpBuffer - dt);
   player.jumpHeld = jump;
 
@@ -84,8 +95,9 @@ export function stepPlayer(player, input, world, dt) {
     events.push('jump');
   }
 
-  // 4. Releasing jump while rising cuts the rest of the rise.
-  if (!jump && player.vy > 0) player.vy *= TUNING.JUMP_CUT;
+  // 4. The release edge cuts the rest of the rise once; a single multiply is
+  // the cut, so repeating it on every rising frame would compound instead.
+  if (jumpReleased && player.vy > 0) player.vy *= TUNING.JUMP_CUT;
 
   // 5. Gravity.
   player.vy = Math.max(-TUNING.MAX_FALL, player.vy - TUNING.GRAVITY * dt);
@@ -130,7 +142,9 @@ export function stepPlayer(player, input, world, dt) {
   if (player.onGround) player.coyote = TUNING.COYOTE;
   else player.coyote = Math.max(0, player.coyote - dt);
 
-  // 9. Lethal cells and the bottom of the world.
+  // 9. Lethal cells and the bottom of the world. This may repeat on every
+  // frame the player stays lethal (a caller stepping several substeps can count
+  // one death many times); the caller respawns on the first 'die'.
   if (player.y < TUNING.DEATH_Y || touchesHazard(player, world)) events.push('die');
 
   return events;
@@ -217,16 +231,23 @@ export function stepMovers(movers, dt) {
   }
 }
 
-// The movement of the mover whose top the player is standing on this step, so
-// the caller can carry the player before they integrate.
+// The offset that carries the player with the mover whose top they were
+// standing on at the start of this step, so the caller can move the player
+// before they integrate. Contact is tested against the PRE-step top: stepMovers
+// has already run, and a descending mover has moved its top away from the
+// player's feet by then. `dy` lands the feet on the new top rather than adding
+// the mover's travel, because adding the travel leaves the feet a rounding
+// error inside the mover, which the X pass would resolve as a wall.
 export function carryDelta(player, movers) {
   const left = player.x - player.w / 2;
   const right = player.x + player.w / 2;
 
   for (const m of movers) {
-    if (Math.abs(m.y + m.h - player.y) > CARRY_TOP_EPSILON) continue;
-    if (right <= m.x || left >= m.x + m.w) continue;
-    return { dx: m.x - (m.prevX ?? m.from.x), dy: m.y - (m.prevY ?? m.from.y) };
+    const prevX = m.prevX ?? m.from.x;
+    const prevY = m.prevY ?? m.from.y;
+    if (Math.abs(prevY + m.h - player.y) > CARRY_TOP_EPSILON) continue;
+    if (right <= prevX || left >= prevX + m.w) continue;
+    return { dx: m.x - prevX, dy: m.y + m.h - player.y };
   }
 
   return { dx: 0, dy: 0 };
@@ -297,6 +318,9 @@ function touchesHazard(player, world) {
 
   for (let ty = y0; ty <= y1; ty++) {
     for (let tx = x0; tx <= x1; tx++) {
+      // The sampled range is inclusive, so it also covers cells the player's
+      // edge merely touches; only a real overlap is lethal.
+      if (!aabbOverlap(r, { x: tx, y: ty, w: 1, h: 1 })) continue;
       if (world.isHazard(tx, ty)) return true;
     }
   }
