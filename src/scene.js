@@ -134,7 +134,10 @@ export function createScene(canvas) {
   resize();
   window.addEventListener("resize", resize);
 
-  function buildLevel(grid) {
+  // `movers` is the list physics steps, not the authored grid's: the caller owns
+  // that timeline, and drawing the authored originals would pin every platform
+  // to its start while its collision rect slid to the far end.
+  function buildLevel(grid, movers = []) {
     disposeLevel();
     levelBounds = { width: grid.w, height: grid.h };
 
@@ -146,7 +149,7 @@ export function createScene(canvas) {
     const hazards = buildHazardMesh(grid);
     if (hazards) levelGroup.add(hazards);
 
-    buildMovers(grid);
+    buildMovers(movers);
 
     goalVisual = grid.goal ? createGoalMesh(grid.goal) : null;
     if (goalVisual) levelGroup.add(goalVisual.group);
@@ -207,8 +210,8 @@ export function createScene(canvas) {
   // Movers keep their own phase, so a mover in the inactive layer ghosts exactly
   // like the tiles around it. Their geometry is sized per rect, so it is the one
   // thing a level build has to allocate.
-  function buildMovers(grid) {
-    for (const mover of grid.movers ?? []) {
+  function buildMovers(movers) {
+    for (const mover of movers) {
       const mesh = createMoverMesh(mover);
       moverMeshes.push({ mover, mesh });
       levelGroup.add(mesh);

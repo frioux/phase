@@ -141,8 +141,10 @@ function loadLevel(index, { announce = true } = {}) {
   game.phase = "amber";
   view.setPhase("amber");
   // Rebuilds the level, stands the body on the start tile and snaps the camera
-  // onto it; a level entry must never sweep the view across the level.
-  view.buildLevel(grid);
+  // onto it; a level entry must never sweep the view across the level. The
+  // stepped mover list is what gets drawn, so the platform on screen is the rect
+  // physics collides with.
+  view.buildLevel(grid, movers);
   ui.setLevel(index + 1, def.name);
   ui.setPhase("amber");
   ui.setDeaths(game.deaths);
