@@ -5,6 +5,9 @@
 //   npm run shot -- 1 --px=1           -> the player stands at x = 1, which pins
 //                                         the camera against the level's left
 //                                         edge; --px=23 does the right edge.
+//   npm run shot -- 1 --card=1         -> the level card over the level; it is
+//                                         mostly black by design, so it needs
+//                                         --min-lit to pass the blankness guard.
 //
 // The page is loaded with `?shot=1&level=N`, which renders exactly one frame
 // against a fixed fixture and then sets `window.__ready`. This waits for that
@@ -26,13 +29,25 @@ const VIEWPORT = { width: 960, height: 540 };
 // third of the rows at a quarter brightness, so a black canvas would otherwise
 // look "not black".
 const LIT_THRESHOLD = 90;
-// Below this share of lit pixels the canvas is blank, not a level.
+// Below this share of lit pixels the canvas is blank, not a level. A DOM layer
+// that is meant to be nearly black (the level card) needs a lower floor, which
+// is what --min-lit sets.
 const MIN_LIT_FRACTION = 0.01;
 
 const argv = process.argv.slice(2);
 const level = argv.find((arg) => !arg.startsWith("--")) ?? "1";
 const phase = readFlag(argv, "phase") ?? "amber";
 const px = readFlag(argv, "px");
+// `--card` and `--hint` raise shot mode's level card and key prompt. They are DOM
+// layers over the canvas, so a canvas-only capture could never show them.
+const card = readFlag(argv, "card");
+const hint = readFlag(argv, "hint");
+const minLit = Number(readFlag(argv, "min-lit") ?? MIN_LIT_FRACTION);
+
+if (!Number.isFinite(minLit) || minLit < 0) {
+  console.error(`--min-lit must be a non-negative number, got ${readFlag(argv, "min-lit")}`);
+  process.exit(1);
+}
 const baseUrl = process.env.PHASE_URL ?? "http://localhost:5173";
 const outPath =
   readFlag(argv, "out") ??
@@ -45,7 +60,9 @@ if (phase !== "amber" && phase !== "black") {
 
 const url =
   `${baseUrl}/?level=${encodeURIComponent(level)}&shot=1&phase=${phase}` +
-  (px === undefined ? "" : `&px=${encodeURIComponent(px)}`);
+  (px === undefined ? "" : `&px=${encodeURIComponent(px)}`) +
+  (card === undefined ? "" : `&card=${encodeURIComponent(card)}`) +
+  (hint === undefined ? "" : `&hint=${encodeURIComponent(hint)}`);
 await mkdir(path.dirname(outPath), { recursive: true });
 
 const failures = [];
@@ -72,7 +89,7 @@ try {
   const png = await page.screenshot({ path: outPath });
   const stats = await measure(page, png);
 
-  if (stats.litFraction < MIN_LIT_FRACTION) {
+  if (stats.litFraction < minLit) {
     failures.push(
       `${outPath} is essentially black: only ${(stats.litFraction * 100).toFixed(2)}% of pixels are lit`,
     );

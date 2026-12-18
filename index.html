@@ -21,21 +21,205 @@
         image-rendering: pixelated;
       }
 
+      /* The HUD and the overlay are the only two fixed layers. Both are inert:
+         the game reads the keyboard, never the pointer. They sit above the
+         scanline and vignette overlay in the paint order, because a CRT
+         vignette darkening the corners is exactly where the corner HUD text
+         lives, and dimmed-and-vignetted is not legible. */
       #hud,
       #overlay {
         position: fixed;
         inset: 0;
+        z-index: 1;
         pointer-events: none;
         color: #ffb000;
         font-family: inherit;
-        font-size: 14px;
-        letter-spacing: 0.12em;
+        font-size: 13px;
+        letter-spacing: 0.14em;
         text-transform: uppercase;
+      }
+
+      /* Every number in the HUD is tabular so the clocks cannot make the layout
+         twitch as the digits change. The black halo is what keeps amber text
+         legible over lit tiles without spending a third colour. */
+      #hud {
+        font-variant-numeric: tabular-nums;
+        text-shadow:
+          0 1px 0 #000,
+          0 0 7px rgba(0, 0, 0, 0.92);
+      }
+
+      /* Text lives in the top band and along the bottom edge; the middle of the
+         screen belongs to the play area. */
+      #hud-top {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 24px;
+        padding: clamp(12px, 2.2vh, 24px) clamp(14px, 2.4vw, 30px);
+      }
+
+      #hud-level {
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+      }
+
+      #hud-level-num {
+        font-size: 22px;
+        letter-spacing: 0.06em;
+      }
+
+      #hud-level-name {
+        font-size: 13px;
+        color: rgba(255, 176, 0, 0.74);
+      }
+
+      #hud-phase {
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+        margin-top: 10px;
+        font-size: 11px;
+      }
+
+      .hud-label {
+        font-size: 10px;
+        letter-spacing: 0.2em;
+        color: rgba(255, 176, 0, 0.5);
+      }
+
+      /* Which layer is solid, in brightness only: the ghost phase is the same
+         amber dimmed down, never a second hue. No transition — the readout has to
+         change on the same frame the world does, and an eased colour would also
+         make a screenshot of the swap a coin toss. */
+      .hud-phase-item {
+        color: rgba(255, 176, 0, 0.4);
+      }
+
+      .hud-phase-item.is-solid {
+        color: #ffb000;
+      }
+
+      #hud-clocks {
+        display: grid;
+        grid-template-columns: auto auto;
+        align-items: baseline;
+        justify-items: end;
+        column-gap: 10px;
+        row-gap: 3px;
+        font-size: 12px;
+      }
+
+      /* Fixed-width values keep the two clocks in a column of their own, so a
+         minute rolling over moves nothing else on screen. */
+      #hud-clocks .hud-value {
+        min-width: 7ch;
+        text-align: right;
+      }
+
+      /* A key prompt sits over the floor tiles at the bottom of the frame, so it
+         carries its own dark plate: amber on lit amber is not readable. */
+      #hud-hint {
+        position: absolute;
+        left: 50%;
+        bottom: clamp(16px, 3vh, 30px);
+        transform: translateX(-50%);
+        padding: 7px 14px;
+        border: 1px solid rgba(255, 176, 0, 0.45);
+        background: rgba(10, 8, 0, 0.82);
+        font-size: 11px;
+        letter-spacing: 0.18em;
+        white-space: nowrap;
+        opacity: 0;
+        transition: opacity 180ms linear;
+      }
+
+      #hud-hint.is-visible {
+        opacity: 1;
+      }
+
+      /* The toggle's vignette: the screen edges pulse amber for an instant while
+         the middle of the screen — where the player is looking — stays clear. */
+      #hud-flash {
+        position: absolute;
+        inset: 0;
+        opacity: 0;
+        background: radial-gradient(
+          ellipse at center,
+          transparent 32%,
+          rgba(255, 176, 0, 0.42) 100%
+        );
+      }
+
+      #hud-flash.is-firing {
+        animation: hud-flash-pulse 220ms ease-out;
+      }
+
+      @keyframes hud-flash-pulse {
+        0% {
+          opacity: 0;
+        }
+        14% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 0;
+        }
       }
 
       #overlay {
         display: grid;
         place-items: center;
+      }
+
+      /* The level card is a fade, not a blackout: the level is dimmed far enough
+         that the words dominate, but the world is still there under it, so the
+         transition from card to play never cuts. */
+      #card {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        text-align: center;
+        background: rgba(10, 8, 0, 0.86);
+        /* The words sit over a dimmed level, so they carry the same black halo
+           the HUD does instead of relying on the backdrop alone. */
+        text-shadow:
+          0 1px 0 #000,
+          0 0 10px rgba(0, 0, 0, 0.95);
+        opacity: 0;
+        visibility: hidden;
+        transition:
+          opacity 160ms linear,
+          visibility 0s linear 160ms;
+      }
+
+      #card.is-visible {
+        opacity: 1;
+        visibility: visible;
+        transition:
+          opacity 160ms linear,
+          visibility 0s;
+      }
+
+      #card-title {
+        font-size: clamp(26px, 5vh, 42px);
+        letter-spacing: 0.24em;
+        text-indent: 0.24em;
+      }
+
+      #card-sub {
+        font-size: 12px;
+        letter-spacing: 0.16em;
+        color: rgba(255, 176, 0, 0.8);
       }
 
       body::after {
@@ -61,8 +245,40 @@
   </head>
   <body>
     <canvas id="c"></canvas>
-    <div id="hud"></div>
-    <div id="overlay"></div>
+
+    <div id="hud">
+      <div id="hud-top">
+        <div>
+          <div id="hud-level">
+            <span id="hud-level-num"></span>
+            <span id="hud-level-name"></span>
+          </div>
+          <div id="hud-phase">
+            <span class="hud-label">Phase</span>
+            <span class="hud-phase-item" data-phase="amber">Amber</span>
+            <span class="hud-phase-item" data-phase="black">Black</span>
+          </div>
+        </div>
+        <div id="hud-clocks">
+          <span class="hud-label">Lvl</span>
+          <span class="hud-value" id="hud-level-time"></span>
+          <span class="hud-label">Run</span>
+          <span class="hud-value" id="hud-run-time"></span>
+          <span class="hud-label">Deaths</span>
+          <span class="hud-value" id="hud-deaths"></span>
+        </div>
+      </div>
+      <div id="hud-hint"></div>
+      <div id="hud-flash"></div>
+    </div>
+
+    <div id="overlay">
+      <div id="card">
+        <div id="card-title"></div>
+        <div id="card-sub"></div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
