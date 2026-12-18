@@ -4,9 +4,10 @@
 // this file once the simulation is wired up.
 //
 // Until src/levels.js exists, the fixture below stands in for level data: a
-// floor, platforms in both layers, and one hazard.
+// floor, platforms in both layers, one hazard and one mover.
 
 import { parseLevel, validateLevel } from "./grid.js";
+import { createPlayer, stepMovers } from "./physics.js";
 import { createScene } from "./scene.js";
 
 const FIXTURE = {
@@ -20,7 +21,7 @@ const FIXTURE = {
     "........................",
     "....................###.",
     "........................",
-    ".P....................G.",
+    "......P............G....",
     "########################",
   ],
   black: [
@@ -35,6 +36,21 @@ const FIXTURE = {
     "..........^^^...........",
     "########....############",
   ],
+  movers: [
+    // A slab that slides along the floor. Its bottom edge is exactly the floor's
+    // top surface, so a screenshot shows whether a mover is anchored at its
+    // bottom-left corner.
+    {
+      phase: "amber",
+      from: { x: 14, y: 1 },
+      to: { x: 18, y: 1 },
+      speed: 2,
+      w: 2,
+      h: 0.5,
+      t: 0.35,
+      dir: 1,
+    },
+  ],
 };
 
 const params = new URLSearchParams(window.location.search);
@@ -48,9 +64,24 @@ if (problems.length > 0) throw new Error(problems.join("\n"));
 
 const view = createScene(canvas);
 view.setPhase(params.get("phase") === "black" ? "black" : "amber");
+// The loop steps movers before the player, so a build needs one step to place
+// them at their starting t instead of leaving their rect unset.
+stepMovers(grid.movers, 0);
 view.buildLevel(grid);
 
 if (params.get("shot") === "1") {
+  // One frame has no history behind it, so the trail is fed the fall that led to
+  // the spawn: without it a screenshot could never show whether the trail reads.
+  // The arc is a stand-in for the simulation, which the game loop owns.
+  const pose = createPlayer(grid.start.x + 0.5, grid.start.y);
+  const frames = 14;
+  for (let i = 0; i <= frames; i++) {
+    const t = i / frames; // 0 at the top of the arc, 1 standing on the start
+    pose.x = grid.start.x + 0.5 + 2.4 * (1 - t);
+    pose.y = grid.start.y + 1.6 * (1 - t) * (1 - t);
+    view.updatePlayer(pose, 1 / 60);
+  }
+
   // One frame is all a screenshot needs, and drawing it inside a frame callback
   // is what lets the compositor capture the buffer.
   requestAnimationFrame(() => {

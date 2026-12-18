@@ -8,8 +8,21 @@
 //
 // Tiles are drawn as one InstancedMesh per phase: a level can be a few thousand
 // tiles, and one mesh per tile would collapse the frame rate for no reason.
+//
+// Everything with a character silhouette — the player, its trail, the goal, the
+// hazard stripes and the movers — is built by src/visuals.js and only placed,
+// re-materialed and stepped here.
 
 import * as THREE from "three";
+import {
+  createGoalMesh,
+  createHazardMaterial,
+  createMoverMesh,
+  createPlayerMesh,
+  createTrail,
+  TILE_DEPTH,
+  TILE_INSET,
+} from "./visuals.js";
 
 const PHASES = ["amber", "black"];
 
@@ -18,10 +31,6 @@ const AMBER = 0xffb000;
 const ACTIVE_EMISSIVE = 0x3a2400;
 
 const GHOST_OPACITY = 0.12;
-const TILE_DEPTH = 1.2;
-// Each tile is inset from its cell, so the gap between neighbours shows the
-// seams that make the grid readable.
-const TILE_INSET = 0.02;
 
 // The incoming layer flares for this long after a toggle.
 const FLASH_SECONDS = 0.09;
@@ -51,13 +60,14 @@ export function createScene(canvas) {
   scene.add(key);
 
   // Shared across every level build: buildLevel disposes instance buffers, not
-  // these, so rebuilding a level never reallocates GPU geometry.
+  // these, so rebuilding a level never reallocates GPU geometry. Each tile is
+  // inset from its cell, so the gap between neighbours shows the seams that make
+  // the grid readable.
   const tileGeometry = new THREE.BoxGeometry(
     1 - TILE_INSET * 2,
     1 - TILE_INSET * 2,
     TILE_DEPTH,
   );
-  const goalGeometry = new THREE.OctahedronGeometry(0.35, 0);
   const scratch = new THREE.Object3D();
 
   const activeMaterial = new THREE.MeshStandardMaterial({
@@ -74,30 +84,32 @@ export function createScene(canvas) {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
-  // Hazards are outside the phase system: always drawn, always bright. The
-  // shrunken box is what stops them reading as somewhere to stand.
-  const hazardMaterial = new THREE.MeshStandardMaterial({
-    color: AMBER,
-    emissive: AMBER,
-    emissiveIntensity: 0.5,
-    roughness: 0.4,
-    flatShading: true,
-  });
-  const goalMaterial = new THREE.MeshStandardMaterial({
-    color: AMBER,
-    emissive: AMBER,
-    emissiveIntensity: 0.7,
-    flatShading: true,
-  });
+  // Hazards are outside the phase system: always drawn, always bright, and
+  // striped so they never read as somewhere to stand.
+  const hazardMaterial = createHazardMaterial();
 
   const levelGroup = new THREE.Group();
   scene.add(levelGroup);
 
+  // The player and its trail outlive a level build: every level places the same
+  // body and resets the same trail.
+  const playerMesh = createPlayerMesh();
+  playerMesh.group.visible = false;
+  scene.add(playerMesh.group);
+
+  const trail = createTrail();
+  scene.add(trail.group);
+
   let phase = "amber";
   let phaseMeshes = { amber: null, black: null };
+  let moverMeshes = [];
+  let goalVisual = null;
   let flash = 0;
   let shakeAmplitude = 0;
   let shakeTime = 0;
+  // Accumulated render time, which is what the hazard pulse and the goal spin
+  // run on.
+  let elapsed = 0;
 
   function resize() {
     const width = canvas.clientWidth || window.innerWidth;
@@ -121,12 +133,15 @@ export function createScene(canvas) {
     const hazards = buildHazardMesh(grid);
     if (hazards) levelGroup.add(hazards);
 
-    const goal = buildGoal(grid);
-    if (goal) levelGroup.add(goal);
+    buildMovers(grid);
 
-    // Rebuilt meshes start on the active material, so reapply the current phase
-    // and point the camera at the new level.
+    goalVisual = grid.goal ? createGoalMesh(grid.goal) : null;
+    if (goalVisual) levelGroup.add(goalVisual.group);
+
+    // Rebuilt meshes start on the active material, so reapply the current phase,
+    // stand the player on the new level's start and point the camera at it.
     applyPhaseMaterials();
+    placePlayer(grid);
     frameCamera(grid);
   }
 
@@ -176,21 +191,39 @@ export function createScene(canvas) {
     return mesh;
   }
 
-  function buildGoal(grid) {
-    if (!grid.goal) return null;
-    const goal = new THREE.Mesh(goalGeometry, goalMaterial);
-    goal.name = "goal";
-    goal.position.set(grid.goal.x + 0.5, grid.goal.y + 0.5, 0);
-    goal.rotation.set(0.35, 0.6, 0);
-    return goal;
+  // Movers keep their own phase, so a mover in the inactive layer ghosts exactly
+  // like the tiles around it. Their geometry is sized per rect, so it is the one
+  // thing a level build has to allocate.
+  function buildMovers(grid) {
+    for (const mover of grid.movers ?? []) {
+      const mesh = createMoverMesh(mover);
+      moverMeshes.push({ mover, mesh });
+      levelGroup.add(mesh);
+    }
   }
 
-  // Drops the previous level's meshes and their instance buffers. The shared
-  // geometry and materials survive, so the next level rebuilds for free.
+  // The start tile is empty and its bottom edge is the surface to stand on, so
+  // the player's feet belong exactly on it: player.y is the bottom of the box and
+  // the mesh is built to match.
+  function placePlayer(grid) {
+    trail.reset();
+    if (!grid.start) {
+      playerMesh.group.visible = false;
+      return;
+    }
+    playerMesh.group.visible = true;
+    playerMesh.setState({ x: grid.start.x + 0.5, y: grid.start.y, vy: 0, onGround: true }, 0);
+  }
+
+  // Drops the previous level's meshes and their buffers. The shared geometry and
+  // materials survive, so the next level rebuilds for free.
   function disposeLevel() {
     for (const child of levelGroup.children) {
       if (child.isInstancedMesh) child.dispose();
     }
+    for (const { mesh } of moverMeshes) mesh.geometry.dispose();
+    moverMeshes = [];
+    goalVisual = null;
     levelGroup.clear();
     phaseMeshes = { amber: null, black: null };
   }
@@ -202,6 +235,12 @@ export function createScene(canvas) {
       mesh.material = name === phase ? activeMaterial : ghostMaterial;
       // Ghosts draw after the solids so the additive layer blends over them.
       mesh.renderOrder = name === phase ? 0 : 1;
+    }
+
+    for (const { mover, mesh } of moverMeshes) {
+      const solid = mover.phase === phase;
+      mesh.material = solid ? activeMaterial : ghostMaterial;
+      mesh.renderOrder = solid ? 0 : 1;
     }
   }
 
@@ -239,11 +278,30 @@ export function createScene(canvas) {
     camera.updateProjectionMatrix();
   }
 
+  // The player is simulation state, so the caller that steps physics is the one
+  // that drives it: this only mirrors the body, and feeds the trail the body's
+  // centre, which is what the quads are drawn around.
+  function updatePlayer(player, dt) {
+    playerMesh.group.visible = true;
+    playerMesh.setState(player, dt);
+    trail.push(player.x, player.y + player.h / 2);
+    trail.update(dt);
+  }
+
   function render(dt) {
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    elapsed += step;
 
     flash = Math.max(0, flash - step);
     activeMaterial.emissiveIntensity = 1 + FLASH_GAIN * (flash / FLASH_SECONDS);
+
+    hazardMaterial.userData.uTime.value = elapsed;
+    if (goalVisual) goalVisual.update(step);
+    // Movers are stepped by the caller's physics, so the mesh follows the rect
+    // rather than animating itself.
+    for (const { mover, mesh } of moverMeshes) {
+      mesh.position.set(mover.x ?? mover.from.x, mover.y ?? mover.from.y, 0);
+    }
 
     let offsetX = 0;
     let offsetY = 0;
@@ -268,10 +326,11 @@ export function createScene(canvas) {
     scene,
     camera,
     renderer,
-    // Everything a level build puts in the scene, so a caller can add the
-    // player or re-material a subset without rebuilding the level.
+    // Everything a level build puts in the scene. The player, its trail and the
+    // camera are separate, and are driven through the methods above.
     levelGroup,
     buildLevel,
+    updatePlayer,
     setPhase,
     toggleFlash,
     shake,
