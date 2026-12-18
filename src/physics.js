@@ -89,6 +89,9 @@ export function stepPlayer(player, input, world, dt) {
   // 3. Spend the buffered press while grounded or inside coyote time.
   if (player.jumpBuffer > 0 && (player.onGround || player.coyote > 0)) {
     player.vy = TUNING.JUMP_V;
+    // A press released while still airborne is a tap: its release edge has
+    // already passed, so the cut comes from the button not being held now.
+    if (!jump) player.vy *= TUNING.JUMP_CUT;
     player.jumpBuffer = 0;
     player.coyote = 0;
     player.onGround = false;

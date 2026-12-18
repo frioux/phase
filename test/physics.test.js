@@ -72,6 +72,26 @@ test('releasing jump early cuts the arc', () => {
   assert.ok(lo < hi - 0.5, `hold ${hi} vs cut ${lo}`);
 });
 
+// A tap released in the air must still be a tap when the buffer spends it: the
+// release edge passed while the player was falling, so nothing cuts the arc
+// unless the jump frame itself refuses the full hold.
+test('a buffered jump released in the air is cut to a tap', () => {
+  const world = flatWorld();
+  const p = createPlayer(1, 0.1); // airborne, one short drop above the floor
+  const events = [];
+  let peak = p.y;
+
+  for (let i = 0; i < 400; i++) {
+    // One frame of press in the air, then released for the rest of the run.
+    events.push(...stepPlayer(p, { jump: i === 0 }, world, DT));
+    peak = Math.max(peak, p.y);
+  }
+
+  assert.equal(events.filter(e => e === 'jump').length, 1, `events ${events.join(',')}`);
+  const hi = jumpApex(200);
+  assert.ok(peak < hi - 0.5, `buffered tap ${peak} vs full hold ${hi}`);
+});
+
 test('jump buffer fires once on the landing frame', () => {
   const p = createPlayer(1, 0.1); // a short drop, so the press is buffered before landing
   const w = flatWorld();
