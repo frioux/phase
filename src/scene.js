@@ -51,14 +51,20 @@ const LIGHT = 0xffffff;
 const AMBIENT_INTENSITY = 0.76;
 const KEY_INTENSITY = 2.4;
 
-// How far each plane sits from z = 0, where the player is. Further apart is a
-// stronger read — the near grid is drawn that much larger and hides that much
-// more of the far one — but it also slides the grid the player is standing on
-// further from the body on screen, because a plane nearer the camera is
-// projected about the screen centre rather than about the player. 0.7 is two
-// plane-gaps of clearance around the body's slab and keeps the standing plane
-// within a few percent of the feet.
-const PLANE_GAP = 0.85;
+// How far each plane sits from z = 0, where the player is. This is one of the
+// two numbers that set how strong the illusion is, because the parallax between
+// the planes — how far apart the near and far grids are drawn — is proportional
+// to it. It is also what keeps the picture honest, and both ends of that stop it
+// going much further:
+//   - the near plane's boxes are TILE_DEPTH deep, so its far face sits
+//     PLANE_GAP - TILE_DEPTH / 2 in front of the player. At 0.7 that is 0.1,
+//     which is why the floor the player stands on still starts at their feet
+//     instead of a visible step below them;
+//   - the camera clamps its view to the level's floor, so there is only about a
+//     tile of screen under the player's feet. A plane pushed further out spends
+//     that band on offset and leaves the standing floor thinner than the far one
+//     covering it.
+const PLANE_GAP = 0.7;
 // Each plane is nudged off the exact crossing point by this much: at the midpoint
 // of a tween both layers are at z = 0, and a mirrored level (level 1) has two
 // identical layers that would z-fight there.
@@ -68,11 +74,20 @@ const PLANE_BIAS = 0.04;
 const PLANE_TWEEN_SECONDS = 0.14;
 // Brightness of a plane at the back, against 1 at the front. Every channel is
 // scaled by the same factor, so the far plane is dim amber, never another hue.
+// Doing it in the material rather than with scene fog keeps the contrast a
+// constant the framing can be tuned against. Measured off a rendered tile, 0.25
+// leaves the far plane at about 0.38 of the near one's light (0.65 of its sRGB
+// value): dark enough to read as behind, bright enough to plan a jump into.
 const PLANE_DIM = 0.25;
 
-// The incoming layer flares for this long after a toggle.
+// The incoming layer flares for this long after a toggle. The lift is on the
+// emissive only, and it stops where the palette does: a lit tile is already at
+// the top of the amber range in red, so all the flare can do is pull the green
+// up, and 6 is the gain that lands it on #ffb000 — the brightest amber there is.
+// Any more and green keeps climbing while red stays clipped, and the flare turns
+// yellow-white, a third colour this renderer does not have.
 const FLASH_SECONDS = 0.09;
-const FLASH_GAIN = 1;
+const FLASH_GAIN = 6;
 
 export function createScene(canvas) {
   // A half-resolution buffer upscaled by the canvas' `image-rendering:
