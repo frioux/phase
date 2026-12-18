@@ -6,6 +6,10 @@
 // level clock measures the current attempt and is zeroed by every transition
 // back into play. Neither clock advances outside 'playing', which is what makes
 // the title, level cards and transitions free.
+//
+// Every level opens on amber: a run start, a retry and a level advance all
+// return the phase to the starting value, so a spawn tile that is solid in only
+// one layer can never be left under the player by the phase they died holding.
 
 const STEP = 1 / 120;
 const MAX_STEPS = 8;
@@ -31,31 +35,34 @@ export function tickClock(game, dt) {
   game.runTime += dt;
 }
 
-// A run starts from level 1 with both clocks and the death count at zero; the
-// phase is a live player toggle and is deliberately left alone.
+// A run starts from level 1 in amber with both clocks and the death count at
+// zero.
 export function startRun(game) {
   game.levelIndex = 0;
+  game.phase = 'amber';
   game.levelTime = 0;
   game.runTime = 0;
   game.deaths = 0;
   game.mode = 'playing';
 }
 
-// Dying and restarting both cost a death and the current attempt's time; only
-// the run clock carries over.
+// Dying and restarting both cost a death, the current attempt's time and the
+// phase; only the run clock carries over. Once the run is complete nothing may
+// put it back into play, or the final run time would keep growing.
 export function respawn(game) {
+  if (game.mode === 'runComplete') return;
+  game.phase = 'amber';
   game.levelTime = 0;
   game.deaths += 1;
   game.mode = 'playing';
 }
 
 export function restartLevel(game) {
-  game.levelTime = 0;
-  game.deaths += 1;
-  game.mode = 'playing';
+  respawn(game);
 }
 
 export function advanceLevel(game) {
+  game.phase = 'amber';
   game.levelTime = 0;
   if (game.levelIndex + 1 >= game.levelCount) {
     game.mode = 'runComplete';
@@ -70,7 +77,9 @@ export function togglePhase(game) {
 }
 
 // Substeps to run for a frame of `frameDt`: the nearest whole number of 1/120 s
-// steps, clamped to [1, MAX_STEPS] so a tab-out cannot spiral.
+// steps, clamped to [1, MAX_STEPS] so a tab-out cannot spiral. A non-finite or
+// non-positive delta steps once rather than turning into NaN.
 export function fixedSteps(frameDt) {
+  if (!Number.isFinite(frameDt) || frameDt <= 0) return 1;
   return Math.max(1, Math.min(MAX_STEPS, Math.round(frameDt / STEP)));
 }
