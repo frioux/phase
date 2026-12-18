@@ -27,8 +27,10 @@ import {
   advanceLevel,
   createGame,
   fixedSteps,
+  pauseForCard,
   respawn,
   restartLevel,
+  resumeFromCard,
   startRun,
   tickClock,
   togglePhase,
@@ -36,7 +38,7 @@ import {
 import { LEVELS } from "./levels.js";
 import { createScene } from "./scene.js";
 import { createAudio } from "./audio.js";
-import { createUI, formatClock } from "./ui.js";
+import { CARD_FADE_MS, CARD_SECONDS, createUI, formatClock } from "./ui.js";
 
 const STEP = 1 / 120;
 // The longest frame the accumulator absorbs. A tab-out reports many seconds at
@@ -82,6 +84,9 @@ const held = new Set();
 let last = performance.now();
 // Simulated time owed to physics, in seconds.
 let accumulator = 0;
+// The pending end of a level card's pause. A level transition, a death and an R
+// press can all replace the card, so only the newest timer may resume the game.
+let cardTimer = null;
 
 // Physics asks `isSolid(tileX, tileY)` in tile coordinates; the grid reads a
 // packed array, so the coordinates are floored here as well as in the physics
@@ -154,9 +159,19 @@ function loadLevel(index, { announce = true } = {}) {
   shownRunTime = -1;
 
   if (announce) {
+    // The card covers the level, so the attempt waits for it: the mode stops
+    // both clocks and the body, and the pause outlasts the card's fade so play
+    // never starts under a half-transparent plate.
+    pauseForCard(game);
     ui.showCard(`Level ${index + 1}`, def.name);
     // Only level 2 authors a hint; the field is absent everywhere else.
     if (def.hint) ui.hint(def.hint);
+    clearTimeout(cardTimer);
+    cardTimer = setTimeout(() => resumeFromCard(game), CARD_SECONDS * 1000 + CARD_FADE_MS);
+  } else {
+    clearTimeout(cardTimer);
+    cardTimer = null;
+    ui.hideCard();
   }
 }
 
@@ -376,18 +391,25 @@ if (shotMode) {
   // direction would run the player off the level the moment they come back.
   window.addEventListener("blur", () => held.clear());
 
-  // Read-only handle for the headless playthrough in tools/: the HUD reports the
-  // phase and the clocks, but nothing else exposes the simulated body.
-  window.__phase = {
-    game,
-    audio,
-    get player() {
-      return player;
-    },
-    get grid() {
-      return grid;
-    },
-  };
+  // Dev-only handle for the headless browser drive in tools/drive.js: the HUD
+  // reports the phase and the clocks, but nothing else exposes the simulated
+  // body, the stepped movers, or what the scene actually drew. `import.meta.env.DEV`
+  // is a literal `false` in a production build, so this block is compiled out of
+  // the bundle rather than shipped with live game objects on the page.
+  if (import.meta.env.DEV) {
+    window.__phase = {
+      game,
+      get player() {
+        return player;
+      },
+      get movers() {
+        return movers;
+      },
+      get scene() {
+        return view.scene;
+      },
+    };
+  }
 
   requestAnimationFrame(frame);
 }

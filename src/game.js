@@ -7,6 +7,10 @@
 // back into play. Neither clock advances outside 'playing', which is what makes
 // the title, level cards and transitions free.
 //
+// A level card is a mode of its own ('card'), not a flag beside 'playing': the
+// card covers the level, so the clock must not run under it and neither should
+// the body, which would otherwise walk for a second behind an opaque plate.
+//
 // Every level opens on amber: a run start, a retry and a level advance all
 // return the phase to the starting value, so a spawn tile that is solid in only
 // one layer can never be left under the player by the phase they died holding.
@@ -74,6 +78,17 @@ export function advanceLevel(game) {
 
 export function togglePhase(game) {
   game.phase = game.phase === 'amber' ? 'black' : 'amber';
+}
+
+// The level card takes the game out of play for as long as it is up. Only a
+// live attempt can be paused, so the title and a finished run keep the mode they
+// have, and only a pause can be resumed.
+export function pauseForCard(game) {
+  if (game.mode === 'playing') game.mode = 'card';
+}
+
+export function resumeFromCard(game) {
+  if (game.mode === 'card') game.mode = 'playing';
 }
 
 // Substeps to run for a frame of `frameDt`: the nearest whole number of 1/120 s

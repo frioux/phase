@@ -10,7 +10,7 @@ import { parseLevel, validateLevel, isSolid, mirrorPhase } from "../src/grid.js"
 
 const PHASES = ["amber", "black"];
 
-// The camera's view is ~14.3 x 8.3 world units and clamps itself inside the
+// The camera's view is ~16.6 x 9.6 world units and clamps itself inside the
 // level bounds, so a level narrower than the view or shorter than it cannot be
 // framed without showing past its edges.
 const MIN_WIDTH = 15;

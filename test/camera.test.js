@@ -115,12 +115,15 @@ test("reset snaps to the aim instead of easing to it", () => {
   rig.follow(target(12, 5), 0);
   rig.reset();
 
-  rig.follow(target(16, 5), 1 / 60);
+  // The target has to be one the clamp allows: the view is wider than the
+  // fixture's half-width, so asking for x = 16 would be clamped back to the
+  // level's edge and the reset would land there instead.
+  rig.follow(target(13, 5), 1 / 60);
   const eased = camera.position.x;
   assert.ok(eased > 12 && eased < 13, `one frame should close part of the gap, got ${eased}`);
 
   rig.reset();
-  assert.ok(Math.abs(camera.position.x - 16) < EPSILON, `reset landed on ${camera.position.x}`);
+  assert.ok(Math.abs(camera.position.x - 13) < EPSILON, `reset landed on ${camera.position.x}`);
 });
 
 test("shake decays and leaves no permanent offset", () => {

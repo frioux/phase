@@ -8,9 +8,14 @@
 // area, and a HUD that drifts into it hides the thing the game is about.
 
 // How long a level card stays up. Long enough to read a name and one line,
-// short enough that it never feels like a gate.
-const CARD_SECONDS = 1.1;
+// short enough that it never feels like a gate. Exported because the game has to
+// hold the clock and the body for exactly as long as the card is on screen.
+export const CARD_SECONDS = 1.1;
 const CARD_MS = CARD_SECONDS * 1000;
+// The card's own fade, from index.html: the game stays out of play until the
+// plate has finished fading, so play never starts under a half-transparent
+// overlay.
+export const CARD_FADE_MS = 160;
 
 // How long a key prompt stays up by default. Long enough to read one short line
 // twice, short enough that the plate is gone before the player is standing on

@@ -9,7 +9,7 @@
 //
 // Geometry rules these levels are built to (see docs/superpowers/specs/
 // 2026-12-18-phase-game-design.md):
-//   - at least 15 x 14 tiles, because the camera's view is ~14.3 x 8.3 and clamps
+//   - at least 15 x 14 tiles, because the camera's view is ~16.6 x 9.6 and clamps
 //     itself inside the level's bounds;
 //   - the top two rows stay empty: the camera has headroom there, not play space;
 //   - the player's feet spawn at the start cell's bottom edge, so the row under

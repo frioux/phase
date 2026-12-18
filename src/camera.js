@@ -3,10 +3,11 @@
 // phase toggle already turns the world over under the player; a camera that
 // turned on top of that would be nauseating.
 //
-// The framing is close on purpose. Fitting a whole level into the view turns the
-// game into a diagram, and at the renderer's 0.5 pixel ratio a tile is only
-// chunky once it covers a few dozen buffer pixels, so the camera sits near the
-// player and the level scrolls past instead.
+// The framing is deliberately wider than a close follow: the two phase planes
+// are read against each other, so the player has to be able to see the ledge in
+// the layer they are about to switch into, and that ledge can be most of a jump
+// away. It is still not a diagram — half a level in frame would leave the tiles
+// too small to read as boxes at the renderer's 0.5 pixel ratio.
 //
 // Each follow picks an aim point (the player's middle, pushed along its velocity
 // as a lookahead), clamps that aim so the visible slice of the level stays inside
@@ -22,8 +23,11 @@
 // How far in front of the aim point the camera sits (its z), and how much of that
 // distance it rises. The tilt is the ~12 degree downward look the level-wide
 // camera used: enough to show the tops of the tiles, not enough to read as a
-// diagram.
-const DISTANCE = 9.5;
+// diagram. The distance sets how much of the level is in frame — about seventeen
+// tiles across on a 16:9 window — and the two phase planes are a fixed offset in
+// z, so a camera that backed off much further would flatten the depth read that
+// the toggle is built on.
+const DISTANCE = 11;
 const TILT = 0.22;
 
 // Lookahead along the player's horizontal velocity, in seconds: at full speed it

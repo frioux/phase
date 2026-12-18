@@ -8,6 +8,8 @@ import {
   restartLevel,
   advanceLevel,
   togglePhase,
+  pauseForCard,
+  resumeFromCard,
   fixedSteps,
 } from '../src/game.js';
 
@@ -27,6 +29,42 @@ test('restartLevel resets only the level clock', () => {
   assert.ok(Math.abs(g.runTime - 5) < 1e-9);
   assert.equal(g.deaths, 1);
   assert.equal(g.phase, 'amber');
+});
+
+// The level card covers the level while the game would otherwise be live, so it
+// is its own mode: the clock has to stop under it instead of billing the player
+// for a second they spent reading a name.
+test('a level card holds both clocks and takes the game out of play', () => {
+  const g = createGame(3); startRun(g);
+  tickClock(g, 1);
+  pauseForCard(g);
+  assert.equal(g.mode, 'card');
+
+  tickClock(g, 5);
+  assert.equal(g.levelTime, 1);
+  assert.equal(g.runTime, 1);
+
+  resumeFromCard(g);
+  assert.equal(g.mode, 'playing');
+  tickClock(g, 2);
+  assert.equal(g.levelTime, 3);
+});
+
+test('only a live attempt can be paused, and only a pause resumed', () => {
+  const g = createGame(2);
+  pauseForCard(g);
+  assert.equal(g.mode, 'title', 'the title is not a level card');
+
+  startRun(g);
+  resumeFromCard(g);
+  assert.equal(g.mode, 'playing', 'a game in play is not a paused card');
+
+  advanceLevel(g); advanceLevel(g);
+  assert.equal(g.mode, 'runComplete');
+  pauseForCard(g);
+  assert.equal(g.mode, 'runComplete', 'a finished run cannot be covered by a card');
+  resumeFromCard(g);
+  assert.equal(g.mode, 'runComplete');
 });
 
 test('clocks do not tick outside playing mode', () => {
