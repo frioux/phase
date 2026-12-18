@@ -35,6 +35,19 @@ function run(player, input, world, frames) {
   return events;
 }
 
+// Apex of a tap pressed in the air and released before it lands: the buffer is
+// spent with the button already up, so the jump is cut exactly once.
+function bufferedTapApex() {
+  const world = flatWorld();
+  const p = createPlayer(1, 0.1); // airborne, one short drop above the floor
+  let peak = 0;
+  for (let i = 0; i < 400; i++) {
+    stepPlayer(p, { jump: i === 0 }, world, DT);
+    peak = Math.max(peak, p.y);
+  }
+  return peak;
+}
+
 // Apex of a jump held for `holdFrames`, then released, measured from the floor top.
 function jumpApex(holdFrames) {
   const world = flatWorld();
@@ -90,6 +103,33 @@ test('a buffered jump released in the air is cut to a tap', () => {
   assert.equal(events.filter(e => e === 'jump').length, 1, `events ${events.join(',')}`);
   const hi = jumpApex(200);
   assert.ok(peak < hi - 0.5, `buffered tap ${peak} vs full hold ${hi}`);
+});
+
+// A jump is cut at most once. If the release edge falls on the very frame the
+// buffer spends, step 3's "the button is up now" cut and step 4's release cut
+// must not both apply: JUMP_V -> 6.8 -> 2.72 is a ~5 cm hop, not a variable jump.
+test('a release on the frame the buffer spends cuts the jump only once', () => {
+  // Hold a press made in the air through the landing, so the release edge is
+  // exactly the frame after the landing, which is the frame the buffer spends.
+  const probe = createPlayer(1, 0.1);
+  let landing = -1;
+  for (let i = 0; i < 60 && landing < 0; i++) {
+    if (stepPlayer(probe, { jump: true }, flatWorld(), DT).includes('land')) landing = i;
+  }
+  assert.ok(landing >= 0, 'the probe never landed');
+
+  const world = flatWorld();
+  const p = createPlayer(1, 0.1);
+  let peak = 0;
+  for (let i = 0; i < 400; i++) {
+    stepPlayer(p, { jump: i <= landing }, world, DT);
+    peak = Math.max(peak, p.y);
+  }
+
+  const hi = jumpApex(200);
+  const tap = bufferedTapApex();
+  assert.ok(peak < hi - 0.5, `coincident release ${peak} vs full hold ${hi}`);
+  assert.ok(Math.abs(peak - tap) < 0.05, `coincident release ${peak} vs one cut ${tap}`);
 });
 
 test('jump buffer fires once on the landing frame', () => {

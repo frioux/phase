@@ -87,11 +87,15 @@ export function stepPlayer(player, input, world, dt) {
   player.vx = Math.max(-TUNING.MOVE_SPEED, Math.min(TUNING.MOVE_SPEED, player.vx));
 
   // 3. Spend the buffered press while grounded or inside coyote time.
+  // `jumpSpent` keeps the two cuts exclusive: a jump is cut at most once, so a
+  // release edge landing on the frame the buffer spends cannot cut it again.
+  let jumpSpent = false;
   if (player.jumpBuffer > 0 && (player.onGround || player.coyote > 0)) {
     player.vy = TUNING.JUMP_V;
     // A press released while still airborne is a tap: its release edge has
     // already passed, so the cut comes from the button not being held now.
     if (!jump) player.vy *= TUNING.JUMP_CUT;
+    jumpSpent = true;
     player.jumpBuffer = 0;
     player.coyote = 0;
     player.onGround = false;
@@ -99,8 +103,10 @@ export function stepPlayer(player, input, world, dt) {
   }
 
   // 4. The release edge cuts the rest of the rise once; a single multiply is
-  // the cut, so repeating it on every rising frame would compound instead.
-  if (jumpReleased && player.vy > 0) player.vy *= TUNING.JUMP_CUT;
+  // the cut, so repeating it on every rising frame would compound instead. A
+  // jump that step 3 already cut is skipped here, which leaves a held-then-
+  // released arc cut exactly once on its release edge.
+  if (jumpReleased && !jumpSpent && player.vy > 0) player.vy *= TUNING.JUMP_CUT;
 
   // 5. Gravity.
   player.vy = Math.max(-TUNING.MAX_FALL, player.vy - TUNING.GRAVITY * dt);
