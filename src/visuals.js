@@ -6,9 +6,14 @@
 // bottom-centre). The simulation owns those numbers; nothing here writes them,
 // so a mesh that floats or sinks is a translation bug here, not a physics bug.
 //
-// The buffer is half resolution, so shapes are chunky and the silhouette does
-// the work. Only two colours exist in the whole renderer: the background and
-// amber, separable only by brightness and by what is drawn in front of what.
+// z is the scene's business, not the simulation's: the two phase planes sit at
+// different depths around z = 0, where the player stands, and the constants
+// below are all measured from that seam. The buffer is half resolution, so
+// shapes are chunky and the silhouette does the work. Only two colours exist in
+// the whole renderer: the background and amber, separable only by brightness
+// and by what is drawn in front of what — which is why the player is the one
+// black object in the game and why its black is a hole in the amber, not a
+// dimmer amber.
 
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
@@ -29,17 +34,17 @@ const PLAYER_DEPTH = 0.34;
 const PLAYER_CORNER = 0.12;
 const PLAYER_SEGMENTS = 3;
 
-// Tiles are TILE_DEPTH deep around z = 0. The body is a shallow slab whose front
-// face sits barely in front of the tile plane: that is what keeps its feet
-// looking like they are ON the surface instead of a step in front of it (the
-// camera looks down, so anything nearer reads as lower). The trail sits between
-// the tiles and the body, so the floor never clips it and the body hides it.
-const PLAYER_Z = 0.49;
-const TRAIL_Z = 0.63;
+// The body is a shallow slab sitting exactly on z = 0, the seam between the two
+// phase planes: it is the only thing in the scene that belongs to neither
+// world, and the toggle slides both planes past it. The trail hangs just behind
+// it, so the body hides the newest quads and only the tail shows, and so the
+// near plane never clips it.
+const PLAYER_Z = 0;
+const TRAIL_Z = -0.3;
 // A back-face shell this much bigger than the body reads as a rim of light
 // around the whole silhouette.
-const RIM_GROWTH = 1.16;
-const RIM_OPACITY = 0.25;
+const RIM_GROWTH = 1.26;
+const RIM_OPACITY = 0.85;
 
 // Landing squash: the body starts flattened and is back to full height in
 // 0.12 s, recovering fastest on the first frame so the landing feels like an
@@ -57,7 +62,7 @@ const TRAIL_MIN_STEP = 0.06;
 // shows; additive amber over an amber tile only ever goes yellower, so the trail
 // stays small and gets its punch from opacity rather than from area.
 const TRAIL_SIZE = 0.36;
-const TRAIL_OPACITY = 0.7;
+const TRAIL_OPACITY = 0.5;
 
 // Stripes are evaluated in the box's own coordinates at a frequency whose period
 // divides one tile, so the bands run on across tile boundaries instead of
@@ -79,7 +84,6 @@ const GOAL_HALO_OPACITY = 0.25;
 // Emissive gains, measured against the rendered pixel: the sum of a lit amber
 // diffuse and the emissive must stay at or under 1.0 in red, or both channels
 // clip and amber turns yellow-white.
-const PLAYER_EMISSIVE = 0.62;
 const GOAL_EMISSIVE = 0.62;
 const HAZARD_EMISSIVE = 0.08;
 // Small, and amber where a material can tint it: a dielectric's highlight is
@@ -109,7 +113,7 @@ function amberSurface({ color, emissiveIntensity, roughness, flatShading = false
   });
 }
 
-// The player: a rounded box with a rim of light, squashed on landing and
+// The player: a black slab with a rim of light, squashed on landing and
 // stretched while rising.
 export function createPlayerMesh() {
   // Translated so the geometry's base is the group origin, which is where the
@@ -125,14 +129,17 @@ export function createPlayerMesh() {
 
   const body = new THREE.Mesh(
     geometry,
-    amberSurface({
-      // A dark diffuse against a bright amber emissive: the body's brightness
-      // comes from the emissive and its shading from the (white) key light. The
-      // emissive is < 1 on purpose: full amber emissive on top of a lit amber
-      // diffuse clips both channels and the body turns yellow-white.
-      color: 0x8a5f00,
-      emissiveIntensity: PLAYER_EMISSIVE,
-      roughness: 0.6,
+    new THREE.MeshPhysicalMaterial({
+      // Pure black, and a dielectric's specular is WHITE by default, which would
+      // be the renderer's third colour: this body has to have no highlight at
+      // all. It is also the only object in the game that does not take the
+      // scene's light, which is what makes it read as a silhouette cut out of an
+      // amber world rather than one more lit surface.
+      color: 0x000000,
+      emissive: 0x000000,
+      roughness: 1,
+      metalness: 0,
+      specularIntensity: 0,
     }),
   );
 
@@ -193,9 +200,11 @@ export function createPlayerMesh() {
   return { group, setState };
 }
 
-// The trail: fading additive quads at the player's past positions, newest and
-// largest first. Sprites are used for the quads because they face the camera at
-// any camera angle and each needs its own opacity.
+// The trail: fading quads at the player's past positions, newest and largest
+// first, drawn dim and just behind the body so it reads as where the player was
+// rather than as another lit thing in the world. Sprites are used for the quads
+// because they face the camera at any camera angle and each needs its own
+// opacity.
 export function createTrail() {
   const group = new THREE.Group();
   group.position.z = TRAIL_Z;

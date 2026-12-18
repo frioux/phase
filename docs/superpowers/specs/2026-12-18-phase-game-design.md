@@ -48,10 +48,18 @@ One color. Background near-black, everything else amber at varying intensity.
 
 - **Active layer:** solid extruded boxes, flat-shaded amber, lit by one
   directional light plus a little emissive so faces stay readable.
-- **Inactive layer:** same geometry, ~12% alpha, additive, no depth write, so it
-  reads as a hologram of the other world.
-- **Toggle:** the incoming layer flares bright for ~90ms and settles. A vignette
-  pulse on the same beat.
+- **Inactive layer:** never an opacity trick. The two layers are *planes at
+  different depths*: the solid one sits in front of the player and the other
+  behind it, both fully drawn. The near plane occludes the far one and the
+  perspective camera draws it larger, and the far plane's material is the same
+  amber scaled down, so it reads as *behind* rather than as switched off.
+- **Toggle:** the two planes trade depths over ~140ms and cross at the midpoint,
+  so the world slides through the player — who never moves in z. The collision
+  swap still happens on the keypress; only the picture eases. The incoming plane
+  flares for ~90ms as it lands, with a vignette pulse on the same beat. No camera
+  shake on a toggle: at frame-rate toggling it is the loudest motion in the game.
+- **Player:** the only black object in the renderer, rimmed in amber light, so the
+  body can never be confused with the floor it stands on.
 - **Rendering:** render at half resolution and upscale nearest-neighbour for a
   chunky CRT look; CSS scanlines + vignette on top. Cheap, and it hides that the
   geometry is simple boxes.

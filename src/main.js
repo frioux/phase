@@ -162,16 +162,17 @@ function loadLevel(index, { announce = true } = {}) {
 
 // Toggling is legal at any moment, mid-air included: the layer that just became
 // solid pushes the body out of it now, rather than waiting for the next step to
-// resolve an overlap the player never saw coming.
+// resolve an overlap the player never saw coming. The swap is instant — only the
+// picture is animated, by the scene, which slides the two planes past each other.
 function toggle() {
   if (game.mode !== "playing") return;
   togglePhase(game);
   resolveAfterPhaseChange(player, worlds[game.phase]);
-  view.setPhase(game.phase);
+  view.setPhase(game.phase, { tween: true });
+  view.toggleFlash();
   ui.setPhase(game.phase);
   ui.flash();
   audio.toggle();
-  view.shake(0.16);
 }
 
 // The first 'die' event of a step is the death; physics repeats it on every
