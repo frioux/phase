@@ -14,6 +14,7 @@
 // re-materialed and stepped here.
 
 import * as THREE from "three";
+import { createCameraRig } from "./camera.js";
 import { PLAYER_H } from "./physics.js";
 import {
   AMBER_SPECULAR,
@@ -46,14 +47,6 @@ const GHOST_OPACITY = 0.12;
 const FLASH_SECONDS = 0.09;
 const FLASH_GAIN = 5;
 
-const SHAKE_DECAY = 12;
-const SHAKE_FREQUENCY = 38;
-
-// How much of the level one tile of empty space the fixed camera keeps around
-// the level bounds, and how far it sits above the level centre.
-const FRAME_MARGIN = 1;
-const FRAME_TILT = 0.22;
-
 export function createScene(canvas) {
   // A half-resolution buffer upscaled by the canvas' `image-rendering:
   // pixelated`, which is where the deliberately chunky look comes from.
@@ -64,6 +57,9 @@ export function createScene(canvas) {
   scene.background = new THREE.Color(BACKGROUND);
 
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+  // The camera is a follow rig: it never rotates, and it clamps itself so the
+  // view cannot leave the level the bounds describe.
+  const cameraRig = createCameraRig(camera);
   scene.add(new THREE.AmbientLight(LIGHT, AMBIENT_INTENSITY));
   const key = new THREE.DirectionalLight(LIGHT, KEY_INTENSITY);
   key.position.set(2, 6, 8);
@@ -120,11 +116,12 @@ export function createScene(canvas) {
   let moverMeshes = [];
   let goalVisual = null;
   let flash = 0;
-  let shakeAmplitude = 0;
-  let shakeTime = 0;
   // Accumulated render time, which is what the hazard pulse and the goal spin
   // run on.
   let elapsed = 0;
+  // The extent of the level in world units, which is what the camera clamps
+  // inside of. Zero until a level is built, which parks the camera on the origin.
+  let levelBounds = { width: 0, height: 0 };
 
   function resize() {
     const width = canvas.clientWidth || window.innerWidth;
@@ -139,6 +136,7 @@ export function createScene(canvas) {
 
   function buildLevel(grid) {
     disposeLevel();
+    levelBounds = { width: grid.w, height: grid.h };
 
     for (const name of PHASES) {
       phaseMeshes[name] = buildTileMesh(grid, name);
@@ -153,11 +151,11 @@ export function createScene(canvas) {
     goalVisual = grid.goal ? createGoalMesh(grid.goal) : null;
     if (goalVisual) levelGroup.add(goalVisual.group);
 
-    // Rebuilt meshes start on the active material, so reapply the current phase,
-    // stand the player on the new level's start and point the camera at it.
+    // Rebuilt meshes start on the active material, so reapply the current phase
+    // and stand the player on the new level's start, which also snaps the camera
+    // onto them.
     applyPhaseMaterials();
     placePlayer(grid);
-    frameCamera(grid);
   }
 
   function buildTileMesh(grid, name) {
@@ -227,7 +225,12 @@ export function createScene(canvas) {
       return;
     }
     playerMesh.group.visible = true;
-    playerMesh.setState(pose({ x: grid.start.x + 0.5, y: grid.start.y }), 0);
+    // `onGround` is not optional here: pose() normalises a missing flag to false,
+    // and a body that spawns airborne fires a landing squash on its first
+    // grounded frame, on a player who never moved.
+    const spawn = pose({ x: grid.start.x + 0.5, y: grid.start.y, onGround: true });
+    playerMesh.setState(spawn, 0);
+    resetCamera(spawn);
   }
 
   // One pose for every call site: the body reads y and the trail reads the body's
@@ -288,37 +291,47 @@ export function createScene(canvas) {
     flash = FLASH_SECONDS;
   }
 
+  // The rig owns the shake offset and its decay, so a shake can never shift the
+  // camera permanently.
   function shake(amount) {
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    shakeAmplitude = Math.max(shakeAmplitude, amount);
+    cameraRig.shake(amount);
   }
 
-  // A fixed camera that fits the whole level. The follow rig replaces this; it
-  // never rotates.
-  function frameCamera(grid) {
-    const halfFov = (camera.fov * Math.PI) / 360;
-    const tan = Math.tan(halfFov);
-    const fitHeight = (grid.h / 2 + FRAME_MARGIN) / tan;
-    const fitWidth = (grid.w / 2 + FRAME_MARGIN) / (tan * camera.aspect);
-    const distance = Math.max(fitHeight, fitWidth);
-    const cx = grid.w / 2;
-    const cy = grid.h / 2;
+  // Where the camera should aim for this body: its middle rather than its feet,
+  // the horizontal speed that drives the lookahead, and the level the view has to
+  // stay inside. Accepts the render pose as well as the simulation player, which
+  // is why nothing here assumes `vx` exists.
+  function cameraTarget(body) {
+    return {
+      x: body.x,
+      y: body.y + (body.h ?? PLAYER_H) / 2,
+      vx: body.vx ?? 0,
+      bounds: levelBounds,
+    };
+  }
 
-    camera.position.set(cx, cy + distance * FRAME_TILT, distance);
-    camera.lookAt(cx, cy, 0);
-    camera.updateProjectionMatrix();
+  // Snaps the camera onto `body`: a level start or a respawn must not sweep the
+  // view across the level. Following with dt 0 only records the aim; reset() is
+  // what jumps the camera to it.
+  function resetCamera(body) {
+    cameraRig.follow(cameraTarget(body), 0);
+    cameraRig.reset();
   }
 
   // The player is simulation state, so the caller that steps physics is the one
-  // that drives it: this only mirrors the body, and feeds the trail the body's
-  // centre, which is what the quads are drawn around. `dt` is RENDER-FRAME time:
-  // call this once per frame, not once per physics substep.
+  // that drives it: this mirrors the body, feeds the trail the body's centre,
+  // which is what the quads are drawn around, and moves the camera after it.
+  // `dt` is RENDER-FRAME time: call this once per frame, not once per physics
+  // substep.
   function updatePlayer(player, dt) {
     const current = pose(player);
     playerMesh.group.visible = true;
     playerMesh.setState(current, dt);
     trail.push(current.x, current.y + current.h / 2);
     trail.update(dt);
+    // The rig eases and decays its shake on render time, so it gets the same dt
+    // as the body and the trail.
+    cameraRig.follow(cameraTarget(player), dt);
   }
 
   function render(dt) {
@@ -336,23 +349,7 @@ export function createScene(canvas) {
       mesh.position.set(mover.x ?? mover.from.x, mover.y ?? mover.from.y, 0);
     }
 
-    let offsetX = 0;
-    let offsetY = 0;
-    if (shakeAmplitude > 0) {
-      shakeTime += step;
-      offsetX = Math.sin(shakeTime * SHAKE_FREQUENCY) * shakeAmplitude;
-      offsetY = Math.cos(shakeTime * SHAKE_FREQUENCY * 0.7) * shakeAmplitude * 0.6;
-      shakeAmplitude *= Math.exp(-SHAKE_DECAY * step);
-      if (shakeAmplitude < 1e-3) shakeAmplitude = 0;
-    }
-
-    // The offset is around the camera's own position, and it is undone after
-    // the draw so nothing else has to know shake exists.
-    camera.position.x += offsetX;
-    camera.position.y += offsetY;
     renderer.render(scene, camera);
-    camera.position.x -= offsetX;
-    camera.position.y -= offsetY;
   }
 
   return {
@@ -364,6 +361,7 @@ export function createScene(canvas) {
     levelGroup,
     buildLevel,
     updatePlayer,
+    resetCamera,
     setPhase,
     toggleFlash,
     shake,

@@ -2,6 +2,9 @@
 //
 //   npm run shot -- 1                  -> shots/level-1.png   (amber solid)
 //   npm run shot -- 1 --phase=black    -> shots/level-1-black.png
+//   npm run shot -- 1 --px=1           -> the player stands at x = 1, which pins
+//                                         the camera against the level's left
+//                                         edge; --px=23 does the right edge.
 //
 // The page is loaded with `?shot=1&level=N`, which renders exactly one frame
 // against a fixed fixture and then sets `window.__ready`. This waits for that
@@ -29,6 +32,7 @@ const MIN_LIT_FRACTION = 0.01;
 const argv = process.argv.slice(2);
 const level = argv.find((arg) => !arg.startsWith("--")) ?? "1";
 const phase = readFlag(argv, "phase") ?? "amber";
+const px = readFlag(argv, "px");
 const baseUrl = process.env.PHASE_URL ?? "http://localhost:5173";
 const outPath =
   readFlag(argv, "out") ??
@@ -39,7 +43,9 @@ if (phase !== "amber" && phase !== "black") {
   process.exit(1);
 }
 
-const url = `${baseUrl}/?level=${encodeURIComponent(level)}&shot=1&phase=${phase}`;
+const url =
+  `${baseUrl}/?level=${encodeURIComponent(level)}&shot=1&phase=${phase}` +
+  (px === undefined ? "" : `&px=${encodeURIComponent(px)}`);
 await mkdir(path.dirname(outPath), { recursive: true });
 
 const failures = [];

@@ -73,14 +73,21 @@ if (params.get("shot") === "1") {
   // One frame has no history behind it, so the trail is fed the fall that led to
   // the spawn: without it a screenshot could never show whether the trail reads.
   // The arc is a stand-in for the simulation, which the game loop owns.
-  const pose = createPlayer(grid.start.x + 0.5, grid.start.y);
+  //
+  // `?px=` moves where that arc lands, so a shot can put the player at either end
+  // of the level and prove the camera's clamp. The camera is snapped onto the final
+  // pose instead of left easing behind the stand-in arc.
+  const px = params.get("px");
+  const landX = px !== null && Number.isFinite(Number(px)) ? Number(px) : grid.start.x + 0.5;
+  const pose = createPlayer(landX + 2.4, grid.start.y);
   const frames = 14;
   for (let i = 0; i <= frames; i++) {
     const t = i / frames; // 0 at the top of the arc, 1 standing on the start
-    pose.x = grid.start.x + 0.5 + 2.4 * (1 - t);
+    pose.x = landX + 2.4 * (1 - t);
     pose.y = grid.start.y + 1.6 * (1 - t) * (1 - t);
     view.updatePlayer(pose, 1 / 60);
   }
+  view.resetCamera(pose);
 
   // One frame is all a screenshot needs, and drawing it inside a frame callback
   // is what lets the compositor capture the buffer.
