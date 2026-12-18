@@ -8,13 +8,13 @@
 // merged by a coarse hash. That is why a failed search reports 'UNVERIFIED' and
 // this file never says a level is unplayable.
 //
-// The search: one decision frame is 1/30 s (four 1/120 s substeps), nine actions
-// per frame, and a beam of the best-scoring states per depth.
+// The search: one decision frame is 1/30 s (four 1/120 s substeps), sixteen
+// actions per frame, and a beam of the best-scoring states per depth.
 //
-// Usage: node tools/playtest.js [levelIndex]
+// Usage: node tools/playtest.js [levelIndex] [--trace] [--budget=<ms>]
 
 import { pathToFileURL } from 'node:url';
-import { parseLevel, mirrorPhase, isSolid, isHazard } from '../src/grid.js';
+import { parseLevel, mirrorPhase, isSolid, isHazard, validateLevel } from '../src/grid.js';
 import {
   TUNING,
   PLAYER_W,
@@ -29,7 +29,8 @@ import {
 } from '../src/physics.js';
 import { LEVELS } from '../src/levels.js';
 
-const STEP = 1 / 120;
+// Exported for tests: a replay must step with the same substep the search used.
+export const STEP = 1 / 120;
 // Beam bucketing granularity, in units/s of vertical velocity: about a fifth of a
 // second of gravity's pull, so a jump's rise, crest and fall land in different
 // buckets.
@@ -37,21 +38,26 @@ const VY_BAND = 3;
 const JUMP_APEX = (TUNING.JUMP_V * TUNING.JUMP_V) / (2 * TUNING.GRAVITY);
 // One decision frame is 1/30 s, which is two frames of a 60 Hz display: fine
 // enough to jump and toggle deliberately, coarse enough to search.
-const SUBSTEPS = 4;
+export const SUBSTEPS = 4;
 
 // Four horizontal combinations (left, right, both, neither) crossed with jump
-// held or released, plus one frame that flips the phase instead. Both-direction
-// input is included because physics cancels it to zero, which is a useful
-// "stand still with momentum" intent.
-const ACTIONS = [];
+// held or released, each with the toggle pressed and released: sixteen distinct
+// actions per decision frame. Both-direction input is included because physics
+// cancels it to zero, which is a useful "stand still with momentum" intent.
+// Toggle is a
+// modifier rather than an action of its own because the game flips the phase
+// without letting go of the stick, so a direction held across a toggle is a
+// reachable input the search has to be able to express.
+export const ACTIONS = [];
 for (const left of [false, true]) {
   for (const right of [false, true]) {
     for (const jump of [false, true]) {
-      ACTIONS.push({ left, right, jump, toggle: false });
+      for (const toggle of [false, true]) {
+        ACTIONS.push({ left, right, jump, toggle });
+      }
     }
   }
 }
-ACTIONS.push({ left: false, right: false, jump: false, toggle: true });
 
 // The world lookup physics asks, in grid terms. isSolid/isHazard take integer
 // tile coordinates; physics floors before calling.
@@ -65,9 +71,17 @@ function worldFor(grid, phase) {
 
 // Level data is shared and stepMovers mutates its movers, so a solve gets its
 // own copy; otherwise running two levels (or two tests) would inherit each
-// other's mover positions.
+// other's mover positions. t and dir default here rather than in stepMovers: a
+// mover authored without them would step to NaN, and a NaN rect silently stops
+// colliding.
 function copyMovers(movers) {
-  return movers.map((m) => ({ ...m, from: { ...m.from }, to: { ...m.to } }));
+  return movers.map((m) => ({
+    ...m,
+    from: { ...m.from },
+    to: { ...m.to },
+    t: m.t ?? 0,
+    dir: m.dir ?? 1,
+  }));
 }
 
 function copyPlayer(p) {
@@ -91,13 +105,19 @@ function copyPlayer(p) {
 // so one timeline per depth serves every state in the beam. Recording the
 // pre-step top as well is what carryDelta needs, and writing all four fields
 // back per substep makes replaying the timeline idempotent for each state.
+//
+// `before` is the pose the movers held when the frame began. A toggle's push-out
+// must see that pose, because it is the pose the game holds at the instant the
+// key is pressed — not whatever substep of this frame the previously expanded
+// sibling left the shared movers on.
 function advanceMovers(movers, steps) {
+  const before = movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY }));
   const timeline = [];
   for (let i = 0; i < steps; i++) {
     stepMovers(movers, STEP);
     timeline.push(movers.map((m) => ({ x: m.x, y: m.y, prevX: m.prevX, prevY: m.prevY })));
   }
-  return timeline;
+  return { before, timeline };
 }
 
 function applyPose(movers, pose) {
@@ -133,10 +153,18 @@ function atGoal(player, goal) {
   );
 }
 
-// Any solid tile within three rows under the feet: a proxy for "standing on
+// Anything solid within three rows under the feet: a proxy for "standing on
 // something or about to be". Ghost tiles are not solid, so footing is asked of
-// the state's own phase world.
+// the state's own phase world, and the movers published as solid in that phase
+// count too — a platform rider has footing exactly when a mover carries them.
 function hasFooting(world, player) {
+  // The probe reaches a hair above the feet, so a mover whose top is exactly at
+  // the feet — the definition of standing on it — registers.
+  const feet = { x: player.x - PLAYER_W / 2, y: player.y - 3, w: PLAYER_W, h: 3 + 1e-6 };
+  for (const mover of world.movers) {
+    if (aabbOverlap(feet, mover)) return true;
+  }
+
   const x0 = Math.floor(player.x - PLAYER_W / 2);
   const x1 = Math.floor(player.x + PLAYER_W / 2);
   const bottom = Math.floor(player.y) - 1;
@@ -168,12 +196,13 @@ function scoreOf(player, world, goal) {
 // dropped: a 'die' event can repeat across substeps, so the first one is
 // terminal for this branch. Toggling happens at the top of the frame, exactly
 // as the game does it — the new layer is pushed out of before the frame runs.
-function stepFrame(node, action, poses, worlds, movers) {
+function stepFrame(node, action, frame, worlds, movers) {
   const player = copyPlayer(node.player);
   let phase = node.phase;
 
   if (action.toggle) {
     phase = phase === 'amber' ? 'black' : 'amber';
+    applyPose(movers, frame.before);
     resolveAfterPhaseChange(player, worlds[phase]);
   }
 
@@ -181,7 +210,7 @@ function stepFrame(node, action, poses, worlds, movers) {
   const input = { left: action.left, right: action.right, jump: action.jump };
 
   for (let i = 0; i < SUBSTEPS; i++) {
-    applyPose(movers, poses[i]);
+    applyPose(movers, frame.timeline[i]);
     const carried = carryDelta(player, world.movers);
     player.x += carried.dx;
     player.y += carried.dy;
@@ -213,7 +242,13 @@ function pickBeam(entries, beamWidth) {
     else buckets.set(key, [entry]);
   }
 
-  const quota = Math.max(1, Math.ceil(beamWidth / Math.max(1, buckets.size)));
+  // One slot per band, floored so quota * buckets never exceeds the beam: with a
+  // ceiling it overshoots whenever the band count does not divide the beam, and
+  // the score-only fallback below then fired on almost every depth, which is the
+  // collapse this function exists to prevent. Floored, the overflow list fills
+  // the remainder. The fallback is left for the degenerate case of more bands
+  // than slots, where one each is already over budget.
+  const quota = Math.max(1, Math.floor(beamWidth / Math.max(1, buckets.size)));
   const picked = [];
   const overflow = [];
   for (const bucket of buckets.values()) {
@@ -244,9 +279,15 @@ export function solve(levelDef, options = {}) {
   const { maxDepth = 900, beamWidth = 400, timeBudgetMs = 4000 } = options;
 
   const grid = parseLevel(levelDef);
+
+  // Parsing is lenient, so a ragged row or a typo'd character would otherwise be
+  // searched as the empty cell it parsed into and reported as a search failure.
+  // Checked before mirroring: a mirrored layer carries its own copy of the start
+  // and goal, which would look like a duplicated one.
+  const problems = validateLevel(grid, levelDef.name ?? '<unnamed>');
+  if (problems.length > 0) throw new Error(problems.join('\n'));
+
   if (levelDef.mirrorPhase) mirrorPhase(grid);
-  if (!grid.start) throw new Error(`${levelDef.name ?? '<unnamed>'}: level has no start`);
-  if (!grid.goal) throw new Error(`${levelDef.name ?? '<unnamed>'}: level has no goal`);
 
   const movers = copyMovers(grid.movers ?? []);
   // A mover keeps its own phase, so one that starts unplaced (no x yet) needs a
@@ -283,7 +324,7 @@ export function solve(levelDef, options = {}) {
     if (outOfTime()) return { status: 'TIMEOUT', solved: false, trace: null, frames: depth, expanded };
     depth += 1;
 
-    const poses = advanceMovers(movers, SUBSTEPS);
+    const frame = advanceMovers(movers, SUBSTEPS);
     const bestByHash = new Map();
 
     for (const node of beam) {
@@ -293,7 +334,7 @@ export function solve(levelDef, options = {}) {
           return { status: 'TIMEOUT', solved: false, trace: null, frames: depth - 1, expanded };
         }
 
-        const child = stepFrame(node, action, poses, worlds, movers);
+        const child = stepFrame(node, action, frame, worlds, movers);
         if (child === null) continue;
 
         if (atGoal(child.player, goal)) {
@@ -336,17 +377,39 @@ function formatRow(level, index, result, ms) {
   ].join('  ');
 }
 
-function main(argv) {
-  const arg = argv[2];
-  let indices = LEVELS.map((_, i) => i);
+// One token per decision frame: '-' for no horizontal input, 'L'/'R'/'LR', then
+// 'J' when jump is held and 'T' when the phase flips that frame.
+function actionToken(action) {
+  const horizontal =
+    action.left && action.right ? 'LR' : action.left ? 'L' : action.right ? 'R' : '-';
+  return `${horizontal}${action.jump ? 'J' : ''}${action.toggle ? 'T' : ''}`;
+}
 
-  if (arg !== undefined) {
-    const levelIndex = Number(arg);
-    if (!Number.isInteger(levelIndex) || levelIndex < 0 || levelIndex >= LEVELS.length) {
-      console.error(`usage: node tools/playtest.js [levelIndex 0-${LEVELS.length - 1}]`);
-      return 2;
+function main(argv) {
+  const usage =
+    `usage: node tools/playtest.js [levelIndex 0-${LEVELS.length - 1}] ` +
+    '[--trace] [--budget=<ms>]';
+  let indices = LEVELS.map((_, i) => i);
+  let showTrace = false;
+  let budgetMs;
+
+  for (const arg of argv.slice(2)) {
+    if (arg === '--trace') {
+      showTrace = true;
+    } else if (arg.startsWith('--budget=')) {
+      budgetMs = Number(arg.slice('--budget='.length));
+      if (!Number.isFinite(budgetMs) || budgetMs <= 0) {
+        console.error(usage);
+        return 2;
+      }
+    } else {
+      const levelIndex = Number(arg);
+      if (!Number.isInteger(levelIndex) || levelIndex < 0 || levelIndex >= LEVELS.length) {
+        console.error(usage);
+        return 2;
+      }
+      indices = [levelIndex];
     }
-    indices = [levelIndex];
   }
 
   console.log(['LV', 'NAME'.padEnd(12), 'STATUS'.padEnd(11), 'FRAMES', 'EXPANDED', 'TIME'].join('  '));
@@ -355,8 +418,18 @@ function main(argv) {
   for (const index of indices) {
     const level = LEVELS[index];
     const startedAt = performance.now();
-    const result = solve(level);
+    let result;
+    try {
+      result = solve(level, budgetMs === undefined ? {} : { timeBudgetMs: budgetMs });
+    } catch (error) {
+      // A level that does not validate is an authoring bug, not a search result,
+      // so it gets its message rather than a stack trace.
+      console.error(`${level.name}: ${error.message}`);
+      allSolved = false;
+      continue;
+    }
     console.log(formatRow(level, index, result, performance.now() - startedAt));
+    if (showTrace && result.trace) console.log(result.trace.map(actionToken).join(' '));
     if (result.status !== 'SOLVED') allSolved = false;
   }
 
